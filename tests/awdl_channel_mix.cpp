@@ -1,6 +1,7 @@
 // Host checks for the #45 diagnostics (AWDLChannelMix.hpp): macOS's plan with one or two 5 GHz AirDrop
 // channels, and nearby devices on 44 and on 149. No firmware or radio.
 #include <AWDLChannelMix.hpp>
+#include <AWDLChannels.hpp>
 #include <cassert>
 #include <cstdio>
 using namespace ItlAWDL;
@@ -150,7 +151,15 @@ int main() {
                advertisedEntry(busy[11], ssec[11], 149, sim, false, 6, 36) == 149);
         // a home entry is never replaced, even if it matched
         assert(advertisedEntry(149, 149, 149, 149, false, 6, 36) == 149);
-        cases += 6;
+        // the driver's default (station 0): every entry the listener doesn't run is unavailable, as an iPhone
+        // advertises its own; home, second and channel 6 entries are as before
+        uint8_t dflt[16];
+        for (unsigned i = 0; i < 16; ++i)
+            dflt[i] = advertisedEntry(plan[i], sec[i], 149, second, plan[i] == 6, 6, 0);
+        const uint8_t wantDflt[16] = {149, 149, 44, 0, 0, 0, 0, 0, 6, 149, 149, 44, 44, 0, 0, 0};
+        assert(!memcmp(dflt, wantDflt, 16) && encodableSchedule(dflt));
+        assert(advertisedEntry(6, 0, 149, 44, false, 6, 0) == 0);   // channel 6 quiet: unavailable
+        cases += 8;
     }
     {
         // #122: macOS wants 149, which can't be used (CN, nothing heard), listener on 44, which the iPhone names.

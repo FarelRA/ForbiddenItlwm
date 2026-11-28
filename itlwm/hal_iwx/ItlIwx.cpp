@@ -342,6 +342,12 @@ static uint8_t awdlSchedPlanLast[16];
 // -itlschedadvertise: advertise the schedule the radio really follows.
 static bool awdlSchedAdvertise;
 static uint32_t awdlSchedAdvertiseServed, awdlSchedAdvertiseRefused;
+// Entries the listener doesn't run are advertised as 0 (not available), as an iPhone marks its own: only the
+// station's context is on the station's channel then, and it can't ACK AWDL. -itlschedadvstation, off by default,
+// advertises the station's channel there instead (the behaviour before 2026-11-28). awdlSchedAdvertiseUnavailable
+// counts the 0 entries advertised.
+static bool awdlSchedAdvStation;
+static uint32_t awdlSchedAdvertiseUnavailable;
 // -itlschedawdloff: while macOS has AWDL turned off (setAWDL_SYNC_ENABLED 0,
 // kept in AirportItlwmV2.cpp's itlAWDLSyncOn), the follower sends no session and the executed plan isn't
 // advertised, so the station gets the air back. macOS turns AWDL off on its own when nothing uses it.
@@ -603,8 +609,9 @@ static bool awdlSchedCh6, awdlSchedCh6Off, awdlSchedCh6Added;
 // -itlschedch6quiet, with -itlschedch6: keep listening on channel 6 but don't advertise it. The
 // channel-6 handle is a listen-only P2P Device context and can't ACK; the iPhone's own statistics (two sysdiagnoses,
 // 2026-11-19) show its unicast to us failing 95% in slot 8, the plan's channel-6 slot (17 OK, 320 no-ACK, against
-// ~0.1% in every other slot). Advertising the station channel there keeps it from sending us unicast where we can't
-// answer, which in thin plans (AWDL slots 2, 8, 10) was a third of its chances and made TCP setup take 13-30 s.
+// ~0.1% in every other slot). Advertising the slot unavailable (0; the station's channel before 2026-11-28) keeps
+// it from sending us unicast where we can't answer, which in thin plans (AWDL slots 2, 8, 10) was a third of its
+// chances and made TCP setup take 13-30 s.
 static bool awdlSchedCh6Quiet;
 static uint32_t awdlSchedCh6QuietSlots;
 // -itlschedmacchan: the listener's 5 GHz channel is the one macOS chose, as on a
@@ -8859,14 +8866,14 @@ bool itlAWDLExecPlan(uint8_t *out)
     const bool ch6 = awdlSchedCh6 && !awdlSchedCh6Off && awdlSchedCh6Added && awdlSchedCh6Gen == awdlCoexGeneration;
     // A simulated excursion replaces home slots too. Do not tell the peer we remain home in those slots.
     // -itlschedsecondsync: the second channel's entries (macOS's, or the simulated ones) are advertised as that
-    // channel, the ones the listener visits; without it they stay unadvertised (the station's channel).
+    // channel, the ones the listener visits; without it they stay unadvertised (0, not available).
     unsigned advertisedSecond = 0;
     uint8_t secondPlan[16] = {};
     if (awdlSchedSecondSyncOn()) {
         advertisedSecond = ItlAWDL::secondChannelPlan(plan, awdlCoexChannel, awdlSchedSpStation, awdlPlanMix.now.second,
                                                       awdlSimSecondChan, awdlSimSecondMask, secondPlan);
         if (advertisedSecond && !ItlAWDL::fixedScheduleChannel(uint8_t(advertisedSecond)))
-            advertisedSecond = 0;   // can't be encoded: every frame keeps the station's channel there
+            advertisedSecond = 0;   // can't be encoded: those entries stay unavailable (0)
         if (advertisedSecond)
             ++awdlSchedSecondAdvertised;   // frames built with the second channel's entries
     } else if (awdlSchedSecond && awdlSimSecondChan && awdlSchedSecondOffGen != awdlCoexGeneration) {
@@ -8886,7 +8893,10 @@ bool itlAWDLExecPlan(uint8_t *out)
         if (advertise6 && awdlSchedCh6Quiet)
             ++awdlSchedCh6QuietSlots;   // listened on, not advertised
         out[i] = ItlAWDL::advertisedEntry(plan[i], secondPlan[i], awdlCoexChannel, advertisedSecond,
-                                          advertise6 && !awdlSchedCh6Quiet, kAwdlSchedCh6Channel, awdlSchedSpStation);
+                                          advertise6 && !awdlSchedCh6Quiet, kAwdlSchedCh6Channel,
+                                          awdlSchedAdvStation ? awdlSchedSpStation : 0);
+        if (!out[i])
+            ++awdlSchedAdvertiseUnavailable;
     }
     ++awdlSchedAdvertiseServed;
     return true;
@@ -9008,6 +9018,24 @@ bool itlAWDLDataCounts(uint32_t *rxPkts, uint32_t *txPkts)
     *rxPkts = awdlCoexAwdlData;
     *txPkts = awdlCoexDataTx;
     return true;
+}
+
+// AirportItlwmV2.cpp, -itlpeercache (AWDLPeerCache.hpp): the AWDL peers that data went to or came from within
+// `withinUS`, the ones with a firmware station, at most `max`. IO80211 caches such a peer on its first unicast packet
+// on a real Mac; this driver's data doesn't pass through that code. 0 when the listener isn't up.
+unsigned itlAWDLDataPeers(uint8_t (*out)[6], unsigned max, uint64_t withinUS)
+{
+    if (!out || !max || !awdlCoexMultiActive)
+        return 0;
+    const uint64_t now = awdlUptimeUS();
+    unsigned n = 0;
+    for (unsigned i = 0; i < ItlAWDL::kMaxPeerSlots && n < max; ++i) {
+        const ItlAWDL::PeerSlot &s = awdlPeers[i];
+        if (!s.added || !s.lastUS || now < s.lastUS || now - s.lastUS > withinUS)
+            continue;
+        memcpy(out[n++], s.addr, 6);
+    }
+    return n;
 }
 
 // the election result and clock for our frames (AirportItlwmV2.cpp), while the follower runs with
@@ -19338,14 +19366,15 @@ static void awdlSchedSpPublish()
     {
         // aligned sessions (before a run of the peer's entries on our channel) and duty sessions (no
         // schedule); timer arms, fires, and fires that found the run gone; how late timed sends went out.
-        char n4[360];
+        char n4[420];
         snprintf(n4, sizeof(n4), "aligned %u entries %u duty %u; arms %u fired %u stale %u (plan %u clock %u busy %u "
-                 "state %u over %u); late n %u mean %llu max %llu us; advertised %u refused %u",
+                 "state %u over %u); late n %u mean %llu max %llu us; advertised %u refused %u, unavailable entries %u",
                  awdlSchedFollowAligned, awdlSchedFollowEntries, awdlSchedFollowDuty, awdlSchedFollowArms,
                  awdlSchedFollowFired, awdlSchedFollowStale, awdlSchedFollowStalePlan, awdlSchedFollowStaleClock,
                  awdlSchedFollowStaleBusy, awdlSchedFollowStaleState, awdlSchedFollowStaleLate, awdlSchedFollowLateN,
                  (unsigned long long)(awdlSchedFollowLateN ? awdlSchedFollowLateSumUS / awdlSchedFollowLateN : 0),
-                 (unsigned long long)awdlSchedFollowLateMaxUS, awdlSchedAdvertiseServed, awdlSchedAdvertiseRefused);
+                 (unsigned long long)awdlSchedFollowLateMaxUS, awdlSchedAdvertiseServed, awdlSchedAdvertiseRefused,
+                 awdlSchedAdvertiseUnavailable);
         IORegistryEntry::getRegistryRoot()->setProperty("ITLAWDLSchedFollow", n4);
         if (awdlSchedHonorOff) {
             // whether macOS has AWDL on, and the follower ticks and timed sends skipped while it was off.
@@ -26258,6 +26287,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
             // listener's channel in macOS's plan, with the settings the scheduler set was tested with.
             awdlSchedSpState = "waiting";
             awdlSchedAdvertise = itlResFlag("-itlschedadvertise", kItlResWork);
+            awdlSchedAdvStation = awdlSchedAdvertise && itlResFlag("-itlschedadvstation", 0);   // old behaviour
             awdlSchedHandle = itlResFlag("-itlschedhandle", kItlResWork);
             awdlSchedClock = itlResFlag("-itlschedclock", kItlResWork);
             {

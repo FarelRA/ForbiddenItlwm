@@ -5,6 +5,7 @@
 #include "AWDLRequestedValue.hpp"
 #include "AWDLInactiveProtocol.hpp"
 #include <AWDLTxPass.hpp>
+#include <AWDLPeerCache.hpp>
 #include <IOKit/IOLocks.h>
 
 class ItlAWDLInterface : public IO80211AWDLProtocol {
@@ -22,6 +23,9 @@ public:
     IOReturn copyFrameConfiguration(FrameConfiguration*);
     void observeDataFrame(const uint8_t*, size_t);
     void acceptNativeRequests();
+    // -itlpeercache (AWDLPeerCache.hpp): post the chip's indications for the cache requests IO80211 sent, then ask
+    // IO80211 to cache the peers AWDL data flows with. From the driver's timers, on the work loop.
+    void runPeerCache();
     // Under the shared gate. Completes accepted packets and reports whether work remains.
     bool serviceTransmit();
     // Under the shared gate. Prepared TLVs for a master indication frame, if any.
@@ -279,6 +283,14 @@ private:
     // peer-cache requests from IO80211 (sendIoctlToCachePeer), accepted only with -itlpeercache.
     bool peerCacheAccept = false;
     uint32_t peerCacheAdds = 0, peerCacheDeletes = 0, peerCacheOther = 0, peerCacheRefused = 0;
+    // -itlpeercache: the driver asks for data peers to be cached and answers with the chip's indications;
+    // -itlnopeercachereq turns the asking off (requests IO80211 sends on its own are still answered).
+    bool peerCacheAsk = false;
+    ItlAWDL::PeerCacheRequests peerCache{};
+    // IO80211's last request, for ITLAWDLPeerCache (only the last two address bytes are kept).
+    uint32_t peerCacheLastOp = 0, peerCacheLastVersion = 0;
+    uint8_t peerCacheLastPeer[2] = {};
+    void publishPeerCache();
     IOReturn unsupported(const char *operation) {
         setProperty("ItlwmAWDLLastUnsupported", operation);
         return kIOReturnUnsupported;

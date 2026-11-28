@@ -179,8 +179,11 @@ inline unsigned secondChannelPlan(uint8_t (&listenerPlan)[16], unsigned home, un
 
 // The channel our TLVs advertise for one entry of the plan the radio follows (itlAWDLExecPlan): the listener's home
 // channel where the plan has it; the second channel where the listener visits it (`secondEntry` from
-// secondChannelPlan, `second` 0 when not advertised, -itlschedsecondsync); channel 6 where it is advertised; else the
-// station's channel, where the radio really is.
+// secondChannelPlan, `second` 0 when not advertised, -itlschedsecondsync); channel 6 where it is advertised; else
+// `station`. The driver passes 0 there (not available): the radio is on the station's channel then, but only the
+// station's context is, which can't receive or ACK AWDL frames, so a peer on the same network sending to us in those
+// entries got no ACK (stuck15, 2026-11-28). An iPhone marks its own unavailable entries 0. -itlschedadvstation passes
+// the station's channel, the old behaviour.
 inline uint8_t advertisedEntry(uint8_t planEntry, uint8_t secondEntry, unsigned home, unsigned second, bool advertise6,
                                uint8_t ch6, unsigned station) {
     if (planEntry == home)

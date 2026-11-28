@@ -375,10 +375,10 @@ IOReturn ItlAWDLInterface::setAWDL_PEER_TRAFFIC_REGISTRATION(apple80211_awdl_pee
 // the old "unsupported" answer the count stays 0 and the AWDL schedule keeps choosing the
 // No-Cached-Peers states. The request is a 464-byte buffer IO80211 allocates: version at +0,
 // opcode at +4 (0 add, 2 delete; 1 and 3 are firmware indications going the other way),
-// peer address at +8. Intel firmware has no such cache, so the driver only acknowledges.
-// Known gap: IO80211 lowers the count only on the firmware's delete indication, which can't
-// be delivered on awdl0 (the AWDL peer manager handles that event number itself), so the count
-// can rise to IO80211's cap (8) but not fall.
+// peer address at +8. Intel firmware has no such cache, so the driver acknowledges and, as the chip
+// does, answers with the indication (AWDLPeerCache.hpp, posted from runPeerCache): IO80211 lowers the count
+// only on the delete indication. (An earlier note here said it couldn't reach IO80211 on awdl0; the 26.7.2
+// AWDL peer manager passes event 0x33 on while AWDL is on.)
 IOReturn ItlAWDLInterface::setPEER_CACHE_CONTROL(apple80211_peer_cache_control *data)
 {
     if (!nativeState.accept || !peerCacheAccept) {
@@ -400,12 +400,61 @@ IOReturn ItlAWDLInterface::setPEER_CACHE_CONTROL(apple80211_peer_cache_control *
         peerCacheOther++;
         result = kIOReturnUnsupported;
     }
-    char text[160];
-    // Only the last two address bytes are shown.
-    snprintf(text, sizeof(text), "adds %u deletes %u other %u refused %u; last op %u ver %u peer ..:%02x:%02x",
-             peerCacheAdds, peerCacheDeletes, peerCacheOther, peerCacheRefused, opcode, version, raw[12], raw[13]);
-    setProperty("ITLAWDLPeerCache", text);
+    if (result == kIOReturnSuccess)
+        (void)peerCache.requested(opcode, version, raw + 8);   // the chip's indication, posted later
+    peerCacheLastOp = opcode;
+    peerCacheLastVersion = version;
+    peerCacheLastPeer[0] = raw[12];
+    peerCacheLastPeer[1] = raw[13];
+    publishPeerCache();
     return result;
+}
+
+// ITLAWDLPeerCache: IO80211's requests, the driver's asks, and the indications posted. Only the last two address
+// bytes are shown.
+void ItlAWDLInterface::publishPeerCache()
+{
+    char text[256];
+    snprintf(text, sizeof(text), "adds %u deletes %u other %u refused %u; last op %u ver %u peer ..:%02x:%02x; "
+             "asked %u already cached %u, indications posted %u lost %u%s",
+             peerCacheAdds, peerCacheDeletes, peerCacheOther, peerCacheRefused, peerCacheLastOp, peerCacheLastVersion,
+             peerCacheLastPeer[0], peerCacheLastPeer[1], peerCache.asks, peerCache.alreadyCached, peerCache.posted,
+             peerCache.dropped, peerCacheAsk ? "" : " (not asking: -itlnopeercachereq)");
+    setProperty("ITLAWDLPeerCache", text);
+}
+
+// AWDLPeerCache.hpp. The indications first, so an add IO80211 sent last time is completed before the next ask.
+// APPLE80211_M_PEER_CACHE_CONTROL is message 51 (0x33), not named in our headers.
+extern unsigned itlAWDLDataPeers(uint8_t (*out)[6], unsigned max, uint64_t withinUS);
+void ItlAWDLInterface::runPeerCache()
+{
+    if (!nativeState.accept || !peerCacheAccept)
+        return;
+    constexpr unsigned kPeerCacheControlEvent = 51;
+    ItlAWDL::PeerCacheRequests::Indication in;
+    bool changed = false;
+    while (peerCache.next(&in)) {
+        uint8_t control[ItlAWDL::PeerCacheRequests::kControlBytes];
+        ItlAWDL::PeerCacheRequests::control(in, control);
+        reportDataPathEvents(kPeerCacheControlEvent, control, sizeof(control), false);
+        changed = true;
+    }
+    if (peerCacheAsk) {
+        uint8_t peers[ItlAWDL::PeerCacheRequests::kPeers][6];
+        uint8_t due[ItlAWDL::PeerCacheRequests::kPeers][6];
+        const unsigned n = itlAWDLDataPeers(peers, ItlAWDL::PeerCacheRequests::kPeers, 2000000);
+        const unsigned d = peerCache.due(peers, n, itlAWDLUptimeUS(), due, ItlAWDL::PeerCacheRequests::kPeers);
+        for (unsigned i = 0; i < d; ++i) {
+            // IO80211VirtualInterface::cachePeer: addPeerToFWCache with IO80211's own checks; the second argument
+            // comes back 1 when the peer was cached already.
+            unsigned int already = 0;
+            cachePeer(reinterpret_cast<ether_addr *>(due[i]), &already);
+            peerCache.answered(due[i], already);
+            changed = true;
+        }
+    }
+    if (changed)
+        publishPeerCache();
 }
 
 extern bool itlAWDLBuildVerified();
@@ -417,6 +466,10 @@ void ItlAWDLInterface::acceptNativeRequests()
     setProperty("ItlwmAWDLNativeUp", true);
     debugFlagsWanted = itlResFlag("-itlawdlpmdebug", 0x2);
     peerCacheAccept = itlResFlag("-itlpeercache", 0x1);
+    {
+        int none = 0;
+        peerCacheAsk = peerCacheAccept && !PE_parse_boot_argn("-itlnopeercachereq", &none, sizeof(none));
+    }
     setProperty("ITLAWDLPeerCache", peerCacheAccept ? "on, no requests yet" : "off");
     // The request carries a raw pointer at a fixed offset, a layout checked only for the verified
     // builds. On any other build the copy is off, unless -itlawdlanybuild is set (itlAWDLBuildForced): then an
@@ -1902,8 +1955,8 @@ IOReturn AirportItlwm::buildAWDLSyncProbe(mbuf_t *packet, uint64_t nowUS)
     uint8_t execSlots[16];
     bool exec = itlAWDLExecPlan(execSlots);   // the schedule the radio really follows
     // Slots that can't be encoded fall back to the fixed schedule in both TLVs, never in only one of them.
-    for (unsigned i = 0; exec && i < 16; ++i)
-        if (!ItlAWDL::fixedScheduleChannel(execSlots[i])) exec = false;
+    if (exec && !ItlAWDL::encodableSchedule(execSlots))
+        exec = false;
     // our own metric and counter for the driver's election, then its result and clock.
     {
         uint32_t selfMetric = 0, selfCounter = 0;
@@ -2327,8 +2380,11 @@ static void itlAwStartFire(OSObject *owner, IOTimerEventSource *sender)
         return;
     uint8_t ev[36];
     uint64_t next = 100000;
-    if ((itlAwStartPosted + itlAwStartIdle) % 4 == 0)
+    if ((itlAwStartPosted + itlAwStartIdle) % 4 == 0) {
         itlReportAWDLData(self);   // about 4 per second
+        if (self->fAWDLInterface)
+            static_cast<ItlAWDLInterface *>(self->fAWDLInterface)->runPeerCache();
+    }
     // close the AW that just ended before opening the next one, as the chip does.
     uint8_t end[40];
     if (self->fAWDLInterface && itlAWDLAwEnd(end, sizeof(end)))
@@ -2443,6 +2499,10 @@ void AirportItlwm::watchdogAction(IOTimerEventSource *timer)
     (*ifp->if_watchdog)(ifp);
     reportInfraTraffic();   // -itlinfrastats only
     itlReportAWDLData(this);   // -itlawdlstats only (also from the AW-start timer)
+#if defined(ITL_AWDL_NATIVE)
+    if (fAWDLInterface)
+        static_cast<ItlAWDLInterface *>(fAWDLInterface)->runPeerCache();   // also from the AW-start timer
+#endif
     if (!itlAwStartState) {   // started once, from the watchdog
         itlAwStartState = itlResFlag("-itlawstart", 0x1) ? 2 : 1;
         if (itlAwStartState == 2 && fWatchdogWorkLoop) {
