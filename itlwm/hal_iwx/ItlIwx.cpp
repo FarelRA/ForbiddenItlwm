@@ -118,6 +118,7 @@ extern bool itlAWDLDefaults();
 #include <FwData.h>
 #include <AWDLFrameParser.hpp>
 #include <AWDLFrameBuilder.hpp>
+#include <WCLScanDiag.hpp>
 #include <AWDLProbePolicy.hpp>
 #include <AWDLObservation.hpp>
 #include <AWDLPeerProbe.hpp>
@@ -329,6 +330,11 @@ static constexpr uint64_t kAwdlSchedSecondClockToleranceUS = 1000;
 static uint32_t awdlSchedSpCurDurTU;
 // macOS's own plan (AirportItlwmV2.cpp hands it over), followed on the elected AWDL clock.
 extern uint8_t itlAWDLPlanChannels[16];
+#ifdef AIRPORT_WCL
+// -itlscandiag (WCLScanDiag.hpp, defined in WCL.cpp): beacons and probe responses heard while macOS's scan runs.
+extern ItlAWDL::ScanDiag itlScanDiag;
+extern bool itlScanDiagOn;
+#endif
 extern volatile uint32_t itlAWDLPlanVersion;
 static uint32_t awdlSchedPlanVersionSeen, awdlSchedPlanTorn, awdlSchedPlanListener,
     awdlSchedPlanStation, awdlSchedPlanOther;
@@ -12441,6 +12447,10 @@ iwx_rx_frame(struct iwx_softc *sc, mbuf_t m, int chanidx,
          || ic->ic_wcl_scan_requested
 #endif
         );
+#ifdef AIRPORT_WCL
+    if (scanResult && itlScanDiagOn && chanValid)   // every one, before net80211 decides on it
+        itlScanDiag.noteHeard(unsigned(chanidx), scanFrame, mbuf_len(m));
+#endif
     if (scanResult && ((awdlSchedCh6 && awdlSchedCh6Added && chanValid && unsigned(chanidx) == kAwdlSchedCh6Channel) ||
                        (awdlCoexProbe && (awdlCoexPromiscLive || awdlCoexPromiscUncertain))))
         ++awdlScanFramesPassed;

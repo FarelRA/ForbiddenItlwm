@@ -51,6 +51,12 @@ static unsigned awdlRxMacMask, awdlCoexChannel;
 static unsigned awdlScanFramesPassed, awdlSchedCh6Dropped;
 static unsigned awdlCoexPromiscDropped, awdlCoexPromiscAmbiguous;
 static constexpr unsigned kAwdlSchedCh6Channel = 6, kAwdlCoexMacId = 1;
+#ifdef AIRPORT_WCL
+// -itlscandiag's hook (WCLScanDiag.hpp): counts what it is shown, so the fixture can check what reaches it.
+struct ScanDiagCount { unsigned heard = 0; void noteHeard(unsigned, const uint8_t *, size_t) { ++heard; } };
+static ScanDiagCount itlScanDiag;
+static bool itlScanDiagOn;
+#endif
 
 static void receiveFilters(ieee80211com *ic, Packet *m, int chanidx, bool chanValid) {
 ''' + filters + r'''
@@ -79,6 +85,10 @@ int main() {
         awdlCoexChannel = 149;
         awdlScanFramesPassed = awdlSchedCh6Dropped = 0;
         awdlCoexPromiscDropped = awdlCoexPromiscAmbiguous = 0;
+#ifdef AIRPORT_WCL
+        itlScanDiag.heard = 0;
+        itlScanDiagOn = true;
+#endif
     };
     auto receive = [&](size_t length, uint8_t frameControl, unsigned channel, bool valid = true) {
         // Exact-size allocation lets ASan catch any access past a short frame.
@@ -120,6 +130,9 @@ int main() {
                         (subtype == 0x80 || subtype == 0x50);
                     assert(receive(length, uint8_t(subtype), channel) == expected);
                     assert(awdlScanFramesPassed == (expected ? 1U : 0U));
+#ifdef AIRPORT_WCL
+                    assert(itlScanDiag.heard == (expected ? 1U : 0U));   // the diagnostic sees every scan result
+#endif
                     assert(awdlSchedCh6Dropped + awdlCoexPromiscDropped == (expected ? 0U : 1U));
                 }
             }
@@ -151,6 +164,13 @@ int main() {
     awdlSchedCh6 = awdlCoexProbe = false;
     assert(receive(24, 0x08, 149));
     assert(!awdlScanFramesPassed);
+#ifdef AIRPORT_WCL
+    // With the diagnostic off, nothing is counted and the scan exception is unchanged.
+    reset();
+    itlScanDiagOn = false;
+    ic.ic_wcl_scan_requested = true;
+    assert(receive(24, 0x80, 149) && itlScanDiag.heard == 0);
+#endif
     puts("Scan visibility: production receive filters passed (ASan/UBSan; host fixture)");
     printf("%u frame/state/bounds cases\n", cases);
 }

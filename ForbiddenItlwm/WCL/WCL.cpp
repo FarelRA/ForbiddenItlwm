@@ -15,6 +15,7 @@
 #include <net80211/ieee80211_ioctl.h>
 #include <net80211/ieee80211_priv.h>
 #include <crypto/sha1.h>
+#include <WCLScanDiag.hpp>
 
 extern IOCommandGate *_fCommandGate;
 
@@ -49,6 +50,20 @@ void itlWCLTrace(char kind, uint32_t id, uint32_t a, uint32_t b)
     const UInt32 slot = OSIncrementAtomic(reinterpret_cast<volatile SInt32 *>(&wclTraceNext)) % 64;
     wclTrace[slot] = {uint32_t(ns / 1000000), id, a, b, kind};
     OSIncrementAtomic(reinterpret_cast<volatile SInt32 *>(&wclTraceVersion));
+}
+
+// -itlscandiag (WCLScanDiag.hpp): the scan in progress and the last finished ones. iwx_rx_frame counts what it
+// hears while a scan runs; publishWCLBeacon counts what goes to macOS; finishWCLScan publishes ItlwmScanDiag.
+uint32_t itlAwdlSchedMask();
+ItlAWDL::ScanDiag itlScanDiag;
+bool itlScanDiagOn;
+
+static uint32_t wclUptimeMs()
+{
+    uint64_t now = 0, ns = 0;
+    clock_get_uptime(&now);
+    absolutetime_to_nanoseconds(now, &ns);
+    return uint32_t(ns / 1000000);
 }
 
 // Oldest first. False if nothing changed since *version.
@@ -482,6 +497,17 @@ IOReturn AirportItlwmSkywalkInterface::startWCLScan(apple80211ScanRequest *reque
         }
     }
     ++wclScanStats.accepted;
+    {
+        static int8_t wanted = -1;   // read once: the flag, or itlawdlsched's diagnostics bit (kItlResDiag)
+        if (wanted < 0) {
+            int dummy = 0;
+            wanted = (PE_parse_boot_argn("-itlscandiag", &dummy, sizeof(dummy)) || (itlAwdlSchedMask() & 0x2)) ? 1 : 0;
+            itlScanDiagOn = wanted == 1;
+        }
+        if (itlScanDiagOn)
+            itlScanDiag.begin(wclScanStats.requests, scan.type, scan.ssid, scan.ssidLength, scan.channels,
+                              scan.channelCount != 0, wclUptimeMs());
+    }
     return kIOReturnSuccess;
 }
 
@@ -497,6 +523,12 @@ void AirportItlwmSkywalkInterface::finishWCLScan(IOReturn status)
     char last[64];
     snprintf(last, sizeof(last), "scan done 0x%x after request #%u", status, wclScanStats.requests);
     wclScanPublish(instance, last);
+    if (itlScanDiagOn) {
+        itlScanDiag.finish(int32_t(status), wclUptimeMs());
+        static char diag[ItlAWDL::ScanDiag::kRing * ItlAWDL::ScanDiag::kLine];   // not on the kernel stack
+        itlScanDiag.text(diag, sizeof(diag));
+        instance->setProperty("ItlwmScanDiag", diag);
+    }
     wclPost(AirportWCL::ScanDone, &status, sizeof(status), true);
 }
 
@@ -536,6 +568,8 @@ void AirportItlwmSkywalkInterface::publishWCLBeacon(const ieee80211_node *node, 
     }
     metadata->ssidLength = ssidLength;
     memcpy(metadata->ssid, ssid, ssidLength);
+    if (itlScanDiagOn && scanPending)
+        itlScanDiag.notePassed(channel, ssid, ssidLength);
     memcpy(metadata->bssid, node->ni_bssid, 6);
     metadata->rssi = IWM_MIN_DBM + node->ni_rssi;
     metadata->interval = node->ni_intval;
