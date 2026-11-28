@@ -152,11 +152,15 @@ function slotline(slot,   t) {
 /AirDrop connection preparing/     { if (!rx_conn) { rx_conn = t; rx_before = run("peer_traffic") } }
 /Received ASK request/             { if (!rx_ask) rx_ask = t }
 /AirDrop receive performance/      { rx_end = t }
-# Hackintosh -> device
-/MetricEvent .com\.apple\.sharing\.airdrop\.send-start/ { tx_start = t; tx_before = run("peer_traffic"); d = field("receiverDeviceType"); if (d != "") tx_kind = d }
+# Hackintosh -> device. Sends can overlap (one to each of two devices), so each keeps its own start time and
+# driver reading under the transferID macOS logs (#103). A send TransferResult comes right after the
+# send-finish of the same send, which picks the send.
+/MetricEvent .com\.apple\.sharing\.airdrop\.send-start/ { id = field("transferID"); send_start[id] = t; send_before[id] = run("peer_traffic") }
 /MetricEvent .com\.apple\.sharing\.airdrop\.send-finish/ {
-    tx_end = t; tx_size = field("size"); tx_transport = field("transport")
-    d = field("receiverDeviceType"); if (d != "") tx_kind = d
+    id = field("transferID")
+    tx_start = (id in send_start) ? send_start[id] : 0; tx_before = (id in send_before) ? send_before[id] : ""
+    delete send_start[id]; delete send_before[id]
+    tx_end = t; tx_size = field("size"); tx_transport = field("transport"); tx_kind = field("receiverDeviceType")
     tx_hello = field("helloFinishedMS"); tx_ask = field("askFinishedMS"); tx_result = field("result")
 }
 /MetricEvent .com\.apple\.sharing\.AirDrop\.SessionInfo/ {
@@ -177,6 +181,8 @@ function slotline(slot,   t) {
         sl = slotline(slot)
         if (csv != "") printf "%s,hackintosh_to_device,%s,%s,%s,%s,%.1f,%.1f,%s,%s,%s,%s,%s\n", ts, tx_size, mb(bps), tx_hello, tx_ask, data, total, tx_transport, kind, (slot < 0 ? "" : slot), slot_on, wifi_now >> csv
         tx_start = tx_end = 0; tx_size = ""; tx_kind = ""; tx_before = ""
+        # A send still running is compared from here on, so the slot of the send that just ended is not counted for it.
+        if (after != "") for (id in send_before) send_before[id] = after
     } else {
         slot = busiest(rx_before, after, "rx")
         kind = (slot >= 0 && (slot in slot_kind)) ? slot_kind[slot] : "device"
