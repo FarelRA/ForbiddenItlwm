@@ -28,16 +28,14 @@ inline uint8_t globalOperatingClass20(uint8_t channel) {
 // frames, 2026-11-27 frame dump).
 inline uint8_t legacySlotFlags(uint8_t channel) { return !channel ? 0 : channel <= 14 ? 0x2b : 0x1b; }
 
-// A 16-entry schedule our TLVs can carry: each entry a fixed-schedule channel or 0 (not available), and at least
-// one entry where we are available.
+// A 16-entry schedule our TLVs can carry: entry 0 must name a fixed-schedule channel (Apple's IO80211
+// updateAwdlChanSeq rejects channel 0 in entry 0 and drops the whole action frame), and every other entry
+// is a fixed-schedule channel or 0 (not available).
 inline bool encodableSchedule(const uint8_t *slots) {
-    if (!slots) return false;
-    bool available = false;
-    for (unsigned i = 0; i < 16; ++i) {
+    if (!slots || !slots[0]) return false;
+    for (unsigned i = 0; i < 16; ++i)
         if (slots[i] && !fixedScheduleChannel(slots[i])) return false;
-        available |= slots[i] != 0;
-    }
-    return available;
+    return true;
 }
 
 }

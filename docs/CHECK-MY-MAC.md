@@ -15,7 +15,7 @@ Mac, the parts of Apple's code that the kexts' layouts and patches depend on, an
 
 3. Paste the whole output in [discussion #98](https://github.com/retropineaple/ForbiddenItlwm/discussions/98).
 
-It needs nothing extra. Perl, `codesign`, `sw_vers` and `uname` come with every macOS, and you don't need the
+It needs nothing extra. Perl, `codesign`, `kmutil`, `sw_vers` and `uname` come with every macOS, and you don't need the
 Command Line Tools, a Kernel Debug Kit or an installer. It runs in about a second and only reads two system files:
 
 - `/usr/sbin/bluetoothd`
@@ -62,7 +62,7 @@ attach to your post in [discussion #98](https://github.com/retropineaple/Forbidd
   ```sh
   perl tools/check-my-mac.pl --kext IO80211Family --bluetoothd bluetoothd --family sequoia
   ```
-  Add `--skywalk IOSkywalkFamily` to check the Skywalk imports too.
+  Add `--skywalk IOSkywalkFamily` to check the Skywalk imports too, or `--kc FILE` to read a saved `BootKernelExtensions.kc` image directly.
 - **Import lists:** run `python3 tools/gen_check_my_mac.py --imports DIR` after a build, with `DIR/<target>/ForbiddenItlwm.kext`.
 - **Safety:** the script stops itself on deep recursion or after 120 s, so a bug can't fill memory and swap.
 - **Pattern table:** it is generated from `BTLEAdvFixup/BTLEAdvPatches.hpp`. Run `python3 tools/gen_check_my_mac.py`

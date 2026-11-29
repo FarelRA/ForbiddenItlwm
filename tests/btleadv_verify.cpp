@@ -66,7 +66,7 @@ int main() {
     memset(patched3.data() + 0x100, 0xcc, 2);
     assert(recordPatchedPage(pages, base + 3 * kVerifyPage, page3.data(), patched3.data()));
     assert(pages.count == 1);
-    // Room for twelve pages; the next is counted, not recorded.
+    // Room for kMaxPatchedPages pages; the next is counted, not recorded.
     for (size_t i = 1; i < kMaxPatchedPages; i++)
         assert(recordPatchedPage(pages, 0x100000 + i * kVerifyPage, page3.data(), patched3.data()));
     assert(pages.count == kMaxPatchedPages);

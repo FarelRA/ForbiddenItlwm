@@ -118,6 +118,22 @@ int main() {
         ++cases;
     }
 
+    // A full queue: full() says so before the 17th request, that request is refused and counted as lost, and
+    // posting one indication makes room again.
+    {
+        static PeerCacheRequests c{};
+        for (unsigned i = 0; i < PeerCacheRequests::kIndications; ++i) {
+            assert(!c.full());
+            assert(c.requested(PeerCacheRequests::kOpAdd, 1, phone));
+        }
+        assert(c.full());
+        assert(!c.requested(PeerCacheRequests::kOpAdd, 1, mac2) && c.dropped == 1);
+        PeerCacheRequests::Indication in;
+        assert(c.next(&in) && !c.full());
+        assert(c.requested(PeerCacheRequests::kOpDelete, 1, mac2) && c.full());
+        ++cases;
+    }
+
     printf("AWDL peer cache: %u cases passed (host only)\n", cases);
     return 0;
 }

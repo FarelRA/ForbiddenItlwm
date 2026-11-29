@@ -20,8 +20,8 @@ Kexts used with ForbiddenItlwm:
 
 | Kext | Version |
 | --- | --- |
-| ForbiddenItlwm | 0.1.0-beta1, 0.2.0-beta1, 0.4.0-beta1's changes in development builds, 0.5.0-test1, 0.6.0-alpha.1's changes in a development build, 0.6.0-beta.1, 0.6.0-beta.2, 0.6.0-beta.3, 0.6.0-beta.4, 0.7.0-alpha.1 and 0.7.0-alpha.2, and 0.7.0-alpha.3's and 0.7.0-alpha.4's code in development builds (Tahoe, listener on 149). The experimental AirDrop scheduler (`itlawdlsched=1`) in research builds and from 0.7.0-alpha.1. Limits: one iPhone, so `-itlawdlmultipeer` was tested with one Apple device; 0.7.0-alpha.4's second channel only with a simulated second channel; no one-antenna card. The Sequoia and Sonoma builds are checked offline, not on this machine |
-| BTLEAdvFixup | 0.8.0, 0.8.2's changes in a development build, 0.9.0, 0.9.1, 0.9.2, 0.9.3, 0.9.4, 0.9.5 and 0.9.6, and 0.9.7's and 0.9.8's changes in development builds (Tahoe); `-btleadvnodupfilter` from 0.9.5. 0.9.8's code-signature fix hasn't been triggered here (it needs a long uptime) |
+| ForbiddenItlwm | 0.1.0-beta1, 0.2.0-beta1, 0.4.0-beta1's changes in development builds, 0.5.0-test1, 0.6.0-alpha.1's changes in a development build, 0.6.0-beta.1, 0.6.0-beta.2, 0.6.0-beta.3, 0.6.0-beta.4, 0.7.0-alpha.1 and 0.7.0-alpha.2, and 0.7.0-alpha.3's, 0.7.0-alpha.4's and 0.7.0-beta.1's code in development builds (Tahoe, listener on 149). The experimental AirDrop scheduler (`itlawdlsched=1`) in research builds and from 0.7.0-alpha.1. Limits: one iPhone, so `-itlawdlmultipeer` was tested with one Apple device; 0.7.0-alpha.4's second channel only with a simulated second channel; no one-antenna card; non-Apple AWDL peers are untested. The Sequoia and Sonoma builds are checked offline, not on this machine |
+| BTLEAdvFixup | 0.8.0, 0.8.2's changes in a development build, 0.9.0, 0.9.1, 0.9.2, 0.9.3, 0.9.4, 0.9.5 and 0.9.6, and 0.9.7's, 0.9.8's and 0.9.9's changes in development builds (Tahoe); `-btleadvnodupfilter` from 0.9.5. 0.9.8's code-signature fix hasn't been triggered here (it needs a long uptime) |
 | Lilu | 1.7.2 |
 | IntelBluetoothFirmware | 2.5.1 |
 | BlueToolFixup | 2.7.3 |
@@ -71,7 +71,7 @@ Which macOS builds AirDrop starts on, and what is known about each. Each macOS v
 | Sonoma | Other 14.4 to 14.8.x builds | The Sonoma kext runs as plain Wi-Fi; AirDrop stays off |
 | Any other build | | AirDrop stays off and normal Wi-Fi works |
 
-The driver checks the build itself when it starts. On a build it doesn't know, it keeps AirDrop off instead of risking a kernel panic. BTLEAdvFixup's patterns are exact bytes from specific `bluetoothd` builds (26.7.1, and 26.7.2 and 26.7.3, which share theirs, on Tahoe; 15.8, 15.8.2 and 15.8.3 on Sequoia; 14.8.9 on Sonoma). On other builds, `tools/compat/check_compat.sh` shows whether they still match, and the output of `tools/check-my-mac.pl`, posted in [discussion #98](https://github.com/retropineaple/ForbiddenItlwm/discussions/98), gives what's needed to add the build.
+The driver checks the build itself when it starts. On a build it doesn't know, it keeps AirDrop off instead of risking a kernel panic. BTLEAdvFixup's patterns are exact bytes from specific `bluetoothd` builds (26.7.1, 26.7.3 and 26.7.2's own extendedConnection site on Tahoe, which also match 26.7 and 26.7.4 beta 25G422; 15.8.3 and 15.7.x sets on Sequoia; 14.8.9 and 14.8.7 sites on Sonoma). On other builds, `tools/compat/check_compat.sh` shows whether they still match, and the output of `tools/check-my-mac.pl`, posted in [discussion #98](https://github.com/retropineaple/ForbiddenItlwm/discussions/98), gives what's needed to add the build.
 
 ## User reports
 
@@ -126,7 +126,7 @@ The project hasn't verified these reports. The platforms, and which features wer
 
 - Other Intel cards, and other laptops with an AX211, beyond the user reports above
 - Other macOS builds, and 26.7.2 and 26.7.3 on the project's own hackintosh
-- **macOS Sequoia on the project's own hackintosh.** The Sequoia build was verified offline from the 15.8 and 15.8.3 Kernel Debug Kits, and in the user reports so far (above) Wi-Fi works. With 0.5.1-test1 users report AirDrop working both ways on 15.8.2 (#7) and 15.6 (#19), and with 0.6.0-alpha.1 on 15.8.2 at up to 40 MB/s (#24)
+- **macOS Sequoia on the project's own hackintosh.** The Sequoia build was verified offline from the 15.8 and 15.8.3 Kernel Debug Kits, and in the user reports so far (above) Wi-Fi works. With 0.5.1-test1 users report AirDrop working both ways on 15.8.1 (#13, #22), 15.8.2 (#7), 15.8.3 (#16) and 15.6 (#19), and with 0.6.0-alpha.1 on 15.8.1 and 15.8.2 at up to 40 MB/s (#24)
 - **macOS Sonoma (test build).** Verified offline from the 14.8.9 Kernel Debug Kit. One user booted it (#55): Wi-Fi and the listener start, but `awdl0` wasn't created; with the fix in 0.6.0-beta.3, another user reports AirDrop working (PR #77)
 - iPads, other iPhones, other Macs (users report iPads working, #29 and #45, and AirPlay to a Mac mini, #42; AirDrop with a Mac as the other device is reported working by three users: on the stock 0.6.0-beta.2 (#81), on a local build of 0.6.0-beta.1 (PR #74) and on a modified build (PR #44), #33)
 - Sleep and wake (one user report: four of five nights fine, #38), sleep during a transfer, and long-term stability

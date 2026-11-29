@@ -197,5 +197,25 @@ int main() {
         assert(advertisedEntry(copy[2], 0, 44, 0, false, 6, 36) == 44);
         cases += 17;
     }
+    {
+        // entry 0 is never advertised 0: it carries macOS's channel there. stuck17's plan (macOS's state 30, Infra BE
+        // RealTime + No Cached Peers + Disc) has the station in entry 0: advertised 36 as a Broadcom card would,
+        // while the other station entries stay 0. Entries that are already nonzero are unchanged.
+        const uint8_t plan[16] = {36, 0, 149, 0, 0, 149, 36, 36, 6, 0, 149, 0, 0, 149, 36, 36};
+        uint8_t out[16];
+        for (unsigned i = 0; i < 16; ++i)
+            out[i] = advertisedEntry(plan[i], 0, 149, 0, plan[i] == 6, 6, 0);
+        assert(out[0] == 0);   // what fix B advertised: the iPhone dropped every frame
+        out[0] = advertisedEntryZero(out[0], plan[0], 149);
+        const uint8_t want[16] = {36, 0, 149, 0, 0, 149, 0, 0, 6, 0, 149, 0, 0, 149, 0, 0};
+        assert(!memcmp(out, want, 16) && encodableSchedule(out));
+        assert(advertisedEntryZero(149, 36, 149) == 149 && advertisedEntryZero(6, 6, 149) == 6);
+        assert(advertisedEntryZero(0, 6, 149) == 6);       // channel 6 quiet: macOS's 6
+        assert(advertisedEntryZero(0, 0, 149) == 149);     // no entry from macOS: the home channel
+        assert(advertisedEntryZero(0, 52, 149) == 149);    // not encodable: the home channel
+        assert(advertisedEntryZero(0, 52, 52) == 0);       // neither planEntry nor home encodable: 0 (refused)
+        assert(advertisedEntryZero(0, 0, 0) == 0);         // nothing known (the caller refuses earlier)
+        cases += 8;
+    }
     printf("AWDL channel mix: %u cases passed (host only)\n", cases);
 }

@@ -8,6 +8,7 @@
 #pragma once
 #include <stdint.h>
 #include <string.h>
+#include <AWDLChannels.hpp>
 
 namespace ItlAWDL {
 
@@ -191,6 +192,22 @@ inline uint8_t advertisedEntry(uint8_t planEntry, uint8_t secondEntry, unsigned 
     if (second && secondEntry == second)
         return uint8_t(second);
     return advertise6 ? ch6 : uint8_t(station);
+}
+
+// Entry 0 of the advertised sequence is never 0: it carries the channel macOS's plan names there, as a Broadcom
+// card advertises macOS's plan. An iPhone's IO80211 drops a peer's whole action frame when the first entry of its
+// channel sequence is channel 0 (updateAwdlChanSeq returns -3: parse error reason=1, the frame is never processed).
+// macOS's plans never leave entry 0 off (no template has slot type 1 there), but several put the station there
+// (Infra Priority, Low Power, the No Cached Peers states), and advertising that 0 made the iPhone ignore every frame
+// from the Mac for minutes (2026-11-29). The radio follows macOS's plan as before; only the advertised byte changes.
+// `advertised` is advertisedEntry's result for entry 0, `planEntry` macOS's entry 0; `home` when macOS's entry can't
+// be encoded.
+inline uint8_t advertisedEntryZero(uint8_t advertised, uint8_t planEntry, unsigned home) {
+    if (advertised)
+        return advertised;
+    if (planEntry && fixedScheduleChannel(planEntry))
+        return planEntry;
+    return home && home <= 0xff && fixedScheduleChannel(uint8_t(home)) ? uint8_t(home) : 0;
 }
 
 // #122: macOS's AirDrop channel `mac` can't be used here, and the listener is on `pick`, another 5 GHz channel.

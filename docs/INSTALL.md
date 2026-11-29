@@ -103,7 +103,7 @@ All of this goes on the **USB stick's** EFI.
    | Build | `MinKernel` | `MaxKernel` |
    | --- | --- | --- |
    | Tahoe | 25.0.0 | 25.99.99 |
-   | Sequoia | 24.0.0 | 24.99.99 |
+   | Sequoia | 24.2.0 | 24.99.99 |
    | Sonoma | 23.4.0 | 23.99.99 |
 
    Set `IntelBTPatcher.kext` to `Enabled` = false if you have it. This is required. Make sure no `AirportItlwm.kext` or `itlwm.kext` entry is still enabled.
@@ -122,7 +122,7 @@ All of this goes on the **USB stick's** EFI.
    ioreg -l -w0 | grep -E '"ItlwmAWDL(InterfaceBuild|BuildCheck)"|"ITLAWDLCoex(Added|Channel|CountryLearned)"'
    ```
 
-   You should see `forbidden-0.7.0-alpha.4` (`forbidden-0.7.0-alpha.4-sequoia` on Sequoia, `forbidden-0.7.0-alpha.4-sonoma` on Sonoma), `BuildCheck` `verified`, `Added` Yes, `Channel` 149 (or 44 where your iPhone uses 44, for example in Japan) and `CountryLearned` Yes. `Channel` 6 means the firmware hasn't opened 149 or 44: see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+   You should see `forbidden-0.7.0-beta.1` (`forbidden-0.7.0-beta.1-sequoia` on Sequoia, `forbidden-0.7.0-beta.1-sonoma` on Sonoma), `BuildCheck` `verified`, `Added` Yes, `Channel` 149 (or 44 where your iPhone uses 44, for example in Japan) and `CountryLearned` Yes. `Channel` 6 means the firmware hasn't opened 149 or 44: see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 
 4. Or run `bash tools/compat/check_compat.sh` again. It now also reads the listener's state.
 5. Turn on AirDrop on both devices. Contacts Only works when the iPhone and the Mac share an Apple Account or know each other as contacts. Otherwise use Everyone for 10 Minutes.
@@ -138,7 +138,7 @@ On the stick (or your EFI, if you moved it there):
 1. Remove `ForbiddenItlwm.kext` and `BTLEAdvFixup.kext`, and their `Kernel` → `Add` entries.
 2. Put `AirportItlwm.kext` back.
 3. Put your Bluetooth setup back as it was, for example re-enable `IntelBTPatcher.kext` if you used it: BTLEAdvFixup took over its fixes.
-4. Remove the `-itlawdl*`, `itlawdl*`, `itlsched*`, `-itlsched*`, `itlsim*`, `-itlsim*` and `-btleadv*` boot flags.
+4. Remove the `-itlawdl*`, `itlawdl*`, `itlsched*`, `-itlsched*`, `itlsim*`, `-itlsim*`, `-itlwm*`, `itlwm_*`, `-itllog`, `-itlmccprobe`, `-itlnopeercachereq`, `-itlslotdiag`, `-itlscandiag`, `-itlrxloss` and `-btleadv*` boot flags.
 5. Reboot.
 
 The driver writes nothing to disk. BTLEAdvFixup patches `bluetoothd` in memory only.

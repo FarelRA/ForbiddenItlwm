@@ -45,9 +45,13 @@ int main() {
             assert(planned[40 + 2 * i] == gaps[i]);
             assert(planned[39 + 2 * i] == (gaps[i] ? 0x1b : 0));
         }
-        // Nowhere available at all is refused.
+        // Nowhere available at all, or entry 0 unavailable (Apple IO80211 drops the whole frame), is refused.
         uint8_t none[16] = {};
         assert(buildLocalFixedSchedule(five, 0, 123456, 0, planned, 73, &m, none) == BuildResult::Invalid);
+        uint8_t zeroFirst[16];
+        memcpy(zeroFirst, exec, 16);
+        zeroFirst[0] = 0;
+        assert(buildLocalFixedSchedule(five, 0, 123456, 0, planned, 73, &m, zeroFirst) == BuildResult::Invalid);
         // A 2.4 GHz slot gets the 2.4 GHz flags.
         uint8_t mixed[16];
         memcpy(mixed, exec, 16);
@@ -116,9 +120,16 @@ int main() {
         refusedLen = baseLen;
         assert(!extendWithPeerTLVs(refused, &refusedLen, sizeof(refused), own, 149, 128, false, none));
         assert(refusedLen == baseLen && !memcmp(refused, base, 400));
-        // encodableSchedule: fixed channels and 0, at least one channel.
-        assert(encodableSchedule(exec) && encodableSchedule(gaps) && !encodableSchedule(none) &&
-               !encodableSchedule(bad) && !encodableSchedule(nullptr));
+        // encodableSchedule: entry 0 must be a fixed channel; other entries fixed channels or 0.
+        uint8_t zeroFirst[16];
+        memcpy(zeroFirst, exec, 16);
+        zeroFirst[0] = 0;
+        assert(encodableSchedule(exec) && encodableSchedule(gaps) && !encodableSchedule(zeroFirst) &&
+               !encodableSchedule(none) && !encodableSchedule(bad) && !encodableSchedule(nullptr));
+        memcpy(refused, base, 400);
+        refusedLen = baseLen;
+        assert(!extendWithPeerTLVs(refused, &refusedLen, sizeof(refused), own, 149, 128, false, zeroFirst));
+        assert(refusedLen == baseLen && !memcmp(refused, base, 400));
         assert(legacySlotFlags(0) == 0 && legacySlotFlags(6) == 0x2b && legacySlotFlags(149) == 0x1b);
     }
 

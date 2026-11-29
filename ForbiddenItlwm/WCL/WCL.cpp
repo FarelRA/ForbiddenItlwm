@@ -206,6 +206,8 @@ void AirportItlwmSkywalkInterface::stopWCL()
         ieee80211com *ic = fHalService->get80211Controller();
         ic->ic_wcl_join_requested = false;
         ic->ic_wcl_scan_requested = false;
+        ic->ic_wcl_scan_active = false;
+        ic->ic_wcl_scan_ssid_length = 0;
         explicit_bzero(ic->ic_psk, sizeof(ic->ic_psk));
     }
 }
@@ -482,6 +484,8 @@ IOReturn AirportItlwmSkywalkInterface::startWCLScan(apple80211ScanRequest *reque
         if (!(ic->ic_flags & IEEE80211_F_BGSCAN)) {
             scanPending = false;
             ic->ic_wcl_scan_requested = false;
+            ic->ic_wcl_scan_active = false;
+            ic->ic_wcl_scan_ssid_length = 0;
             scanSource->cancelTimeout();
             ++wclScanStats.bgscanFailed;
             return kIOReturnBusy;
@@ -491,6 +495,8 @@ IOReturn AirportItlwmSkywalkInterface::startWCLScan(apple80211ScanRequest *reque
         if (error) {
             scanPending = false;
             ic->ic_wcl_scan_requested = false;
+            ic->ic_wcl_scan_active = false;
+            ic->ic_wcl_scan_ssid_length = 0;
             scanSource->cancelTimeout();
             ++wclScanStats.stateError;
             return kIOReturnError;
@@ -518,7 +524,10 @@ void AirportItlwmSkywalkInterface::finishWCLScan(IOReturn status)
     scanPending = false;
     scanCompleted = false;
     scanSource->cancelTimeout();
-    fHalService->get80211Controller()->ic_wcl_scan_requested = false;
+    ieee80211com *ic = fHalService->get80211Controller();
+    ic->ic_wcl_scan_requested = false;
+    ic->ic_wcl_scan_active = false;
+    ic->ic_wcl_scan_ssid_length = 0;
     ++(status == kIOReturnSuccess ? wclScanStats.completedOk : wclScanStats.completedTimeout);
     char last[64];
     snprintf(last, sizeof(last), "scan done 0x%x after request #%u", status, wclScanStats.requests);
@@ -612,7 +621,7 @@ void AirportItlwmSkywalkInterface::publishWCLBeacon(const ieee80211_node *node, 
     // stay nameless and the system never lists it.
     // Only a network whose beacons really hide the name is remembered: the name came from its answer to the
     // directed scan's probe, and this frame doesn't carry it.
-    if (ic->ic_wcl_scan_active &&
+    if (ic->ic_wcl_scan_requested && ic->ic_wcl_scan_active &&
         AirportWCL::sameSsid(node->ni_essid, node->ni_esslen, ic->ic_wcl_scan_ssid, ic->ic_wcl_scan_ssid_length) &&
         AirportWCL::hidesSsid(ies, length)) {
         if (!AirportWCL::zeroAddress(node->ni_bssid)) {

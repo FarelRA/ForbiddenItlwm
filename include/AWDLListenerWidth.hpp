@@ -39,4 +39,35 @@ inline MoveWait moveWait(bool widen, uint64_t now, uint64_t sinceUS, uint64_t la
     return MoveWait::None;
 }
 
+inline unsigned block80First(unsigned ch)
+{
+    if (ch >= 149 && ch <= 161 && (ch - 149) % 4 == 0)
+        return 149;
+    if (ch >= 36 && ch <= 48 && ch % 4 == 0)
+        return 36;
+    return 0;
+}
+
+inline unsigned group160(unsigned ch)
+{
+    return ch >= 36 && ch <= 64 ? 1U : ch >= 100 && ch <= 128 ? 2U : ch >= 149 && ch <= 177 ? 3U : 0U;
+}
+
+// How the station's channel overlaps an 80 MHz 5 GHz listener candidate (149 or 44):
+// 0 = none (or same primary at 80 MHz or less, which shares the channel);
+// 1 = station is at 20, 40 or 80 MHz inside the candidate's 80 MHz block with another primary (#26, #113);
+// 2 = station is at 160 MHz (or 80+80) covering the candidate's 160 MHz group (PR #21).
+inline uint8_t stationChannelOverlap(bool stationKnown, unsigned stationPrimary, bool stationIs160, unsigned candidate)
+{
+    if (!stationKnown)
+        return 0;
+    const unsigned cand160 = group160(candidate);
+    if (stationIs160 && cand160 && group160(stationPrimary) == cand160)
+        return 2;
+    const unsigned cand80 = block80First(candidate);
+    if (cand80 && stationPrimary != candidate && block80First(stationPrimary) == cand80)
+        return 1;
+    return 0;
+}
+
 }  // namespace ItlAWDL

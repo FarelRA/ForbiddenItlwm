@@ -37,12 +37,12 @@ Run these before you open the pull request, and say in it that they passed:
 
 ```
 python3 tools/test_awdl.py
-python3 tools/build.py --target tahoe
-python3 tools/build.py --target sequoia
-python3 tools/build.py --target sonoma
+python3 tools/build.py --target tahoe --out build/tahoe
+python3 tools/build.py --target sequoia --out build/sequoia
+python3 tools/build.py --target sonoma --out build/sonoma
 ```
 
-For BTLEAdvFixup changes, also build it with `tools/build_btleadv.py` for the three targets. If you change a class the macOS frameworks call into, run `tools/abi/audit_vtable.py` on each build. New logic that can be tested without hardware (parsers, state machines, calculations) should get a host test in `tests/`, added to `tools/test_awdl.py`.
+For BTLEAdvFixup changes, also build it with `python3 tools/build_btleadv.py --target <tahoe|sequoia|sonoma> --out <dir> --tree <lilu-tree>` for the three targets. If you change a class the macOS frameworks call into, run `python3 tools/abi/audit_vtable.py --target <target> --build <dir> --lifecycle-overrides` on each build. New logic that can be tested without hardware (parsers, state machines, calculations) should get a host test in `tests/`, added to `tools/test_awdl.py`.
 
 ## The pull request description
 

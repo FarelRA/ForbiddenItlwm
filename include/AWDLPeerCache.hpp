@@ -105,12 +105,16 @@ struct PeerCacheRequests {
         }
     }
 
+    // No room for another indication. The driver then refuses the request, so IO80211 doesn't count an add (or drop
+    // a peer) that would never get its indication.
+    bool full() const { return head - tail >= kIndications; }
+
     // A request IO80211 sent (opcode 0 add, 2 delete) and the driver accepted: queue the chip's indication.
     // Anything else is not queued. False when the queue is full (the indication is lost, counted).
     bool requested(uint32_t opcode, uint32_t version, const uint8_t *mac) {
         if (!mac || (opcode != kOpAdd && opcode != kOpDelete))
             return false;
-        if (head - tail >= kIndications) {
+        if (full()) {
             ++dropped;
             return false;
         }

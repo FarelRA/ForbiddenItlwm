@@ -8,7 +8,7 @@ ioreg -l -w0 | grep -E '"ItlwmAWDL(InterfaceBuild|BuildCheck)"|"ITLAWDLCoex(Adde
 
 | Key | Healthy value |
 | --- | --- |
-| `ItlwmAWDLInterfaceBuild` | `forbidden-` and the version you installed, for example `forbidden-0.7.0-alpha.4` (`-sequoia` or `-sonoma` added on those builds) |
+| `ItlwmAWDLInterfaceBuild` | `forbidden-` and the version you installed, for example `forbidden-0.7.0-beta.1` (`-sequoia` or `-sonoma` added on those builds) |
 | `ItlwmAWDLBuildCheck` | `verified` (`expected: …` on a 15.8.x kernel that wasn't checked offline). Anything starting with `blocked` means AirDrop is off on this macOS build: see below |
 | `ITLAWDLCoexAdded` | Yes: the AirDrop listener exists |
 | `ITLAWDLCoexChannel`, `ITLAWDLCoexOwnWidth` | 149 and 80. From 0.6.0, 44 and 80 where your iPhone uses 44. 20 when your router is in the same 80 MHz block on another main channel; from 0.7.0-alpha.2 80 there too with `itlawdlsched=1`, once the scheduler runs |
@@ -45,8 +45,8 @@ The firmware opens channel 149 only after a nearby network tells it the country.
 Seen with the Mac's Wi-Fi on a 160 MHz channel in 36–64 (`ITLAWDLCoexOverlap` = 2) and the iPhone on 44 ([#122](https://github.com/retropineaple/ForbiddenItlwm/issues/122)). `ITLAWDLCoexOwnWidth` shows 20, or `ITLAWDLCoexChannel` shows 6.
 
 A listener at 80 MHz inside the router's 160 MHz channel used to get the Wi-Fi disconnected about every 20 s ([PR #21](https://github.com/retropineaple/ForbiddenItlwm/pull/21)). So the driver allows 44 there only with the scheduler on, and 80 MHz only once the scheduler is really running AirDrop's slots.
-- **Without the scheduler** (0.7.0-alpha.4's defaults), 44 is refused there. If 149 can't be used either, the listener stays on 6. Add `itlawdlsched=1`, which is the default from the next release.
-- **With the scheduler, but `ITLAWDLSchedSp` says "paused: macOS wants 149, listener on 44":** macOS picked a channel the card can't use here, so the scheduler pauses and the listener stays at 20 MHz. From the next release the scheduler runs macOS's slots on 44 instead ("macOS's 149 runs on 44"), and the listener can then widen to 80 MHz by the usual rules (see `-itlschednosub` in [BOOT-FLAGS](BOOT-FLAGS.md)).
+- **Without the scheduler** (0.7.0-alpha.4's defaults, or `-itlawdlnosched`), 44 is refused there. If 149 can't be used either, the listener stays on 6. On 0.7.0-alpha.4 add `itlawdlsched=1`; from 0.7.0-beta.1 it's the default.
+- **With the scheduler, but `ITLAWDLSchedSp` says "paused: macOS wants 149, listener on 44":** macOS picked a channel the card can't use here, so the scheduler pauses and the listener stays at 20 MHz. From 0.7.0-beta.1 the scheduler runs macOS's slots on 44 instead ("macOS's 149 runs on 44"), and the listener can then widen to 80 MHz by the usual rules (see `-itlschednosub` in [BOOT-FLAGS](BOOT-FLAGS.md)).
 - **Or change the router:** at 80 MHz with 44 as its main channel, the listener shares the router's channel at 80 MHz, with or without the scheduler.
 
 If `ItlwmChannelsInfoLast` shows a country other than yours, a nearby network probably advertises the wrong country (an imported router, for example). Setting that router's region to your country fixes the channel choice too.
@@ -65,7 +65,7 @@ Seen with the router on channel 44 and the other device on the same network. Tha
 
 - **Boot flags:** from 0.7.0-alpha.2 only `-btleadv` is needed, unless you added `-itlawdlnodefaults`. Up to 0.7.0-alpha.1, check that the whole tested set from [BOOT-FLAGS.md](BOOT-FLAGS.md#up-to-070-alpha1-the-tested-set) is set, not part of it. Without `-itlawdlmitx` the driver, the listener, `awdl0` and Bluetooth all look healthy and `ITLAWDLCoexPeerSyncFrames` rises, but `ItlwmAWDLMiState` is `off`, `ItlwmAWDLSyncMIBuilt` stays 0 and `ITLAWDLCoexDataRx` stays 0: the other device hears the Mac but never learns it offers AirDrop. `check_compat.sh` checks the whole set and `ItlwmAWDLMiState`.
 - **The Mac's Wi-Fi on a radar (DFS) channel, 52–144:** without `-itlawdlcoexmulti` the listener shares that channel, where no Apple device looks for AirDrop, so nothing is found (#63). Keep `-itlawdlcoexmulti`, as in the tested set (a default from 0.7.0-alpha.2).
-- **Bluetooth:** it must be on, with BTLEAdvFixup for your macOS version loaded, `-btleadv` set and IntelBTPatcher disabled. AirDrop finds devices over Bluetooth LE first. BTLEAdvFixup's patterns only match specific builds (26.7.1 and, from 0.8.1, 26.7.3 and 26.7.2, with 26.7.2's own pattern for one site from 0.9.1, on Tahoe; 15.8, 15.8.2 and 15.8.3 on Sequoia; from 0.9.0, 14.8.9 on Sonoma): `check_compat.sh` shows whether they match yours. To check it's running: `ioreg -l -w0 -d1 | grep '"BTLEAdv'` should show `BTLEAdvHookRouted` = 1. On Sequoia, BTLEAdvFixup before 0.8.3 never started.
+- **Bluetooth:** it must be on, with BTLEAdvFixup for your macOS version loaded, `-btleadv` set and IntelBTPatcher disabled. AirDrop finds devices over Bluetooth LE first. BTLEAdvFixup's patterns only match specific builds (see [TESTED-HARDWARE](TESTED-HARDWARE.md#macos-builds) for the full list): `check_compat.sh` shows whether they match yours. To check it's running: `ioreg -l -w0 -d1 | grep '"BTLEAdv'` should show `BTLEAdvHookRouted` = 1. On Sequoia, BTLEAdvFixup before 0.8.3 never started.
 - **SMBIOS serial number** ([#46](https://github.com/retropineaple/ForbiddenItlwm/issues/46)): with an empty PlatformInfo → Generic, macOS uses the motherboard maker's serial, Apple's identity service never registers the Mac, and AirDrop drops the devices it finds: nothing is listed on either side, though every check here passes. `rapportd` then logs `Failed to get self IDS Correlation Identifier`. Generate SystemSerialNumber and MLB with `macserial` for your SMBIOS model, set ROM to the Wi-Fi card's MAC address (see the iMessage section below), and reboot.
 - **AirDrop settings:** with Contacts Only, the two devices must share an Apple Account or know each other as contacts. Try Everyone for 10 Minutes to rule this out.
 - **Is the iPhone heard?** Read `ITLAWDLCoexPeerSyncFrames` twice, a few seconds apart, with the iPhone's share sheet open. If it rises, the radios hear each other.
@@ -85,11 +85,11 @@ Fixed in 0.5.1-test1 ([#7](https://github.com/retropineaple/ForbiddenItlwm/issue
 
 ## The first iPhone → Mac send is slow to connect, or sits on "Waiting"
 
-**Try 0.7.0-alpha.1's experimental flags.** Add `itlawdlsched=1 -btleadvnodupfilter` to the tested set ([BOOT-FLAGS](BOOT-FLAGS.md#experimental)); they work only from 0.7.0-alpha.1, and in 0.7.0-alpha.1 the scheduler runs on AX210-family cards only (0.7.0-alpha.2 adds the AX200 family). On the project's hackintosh (AX211) connects take about 1 to 2 s, the first send fails much less often, and Mac → iPhone sends no longer sit on "Waiting". The Mac's announcement now reaches the iPhone first, and with `-btleadvnodupfilter` the Mac notices at once when the iPhone asks for a link over Bluetooth. Please report your result and your card, with `ioreg -l -w0 | grep '"ITLAWDLSched'`.
+**From 0.7.0-beta.1 the scheduler is on by default; add `-btleadvnodupfilter`.** On 0.7.0-alpha builds, add `itlawdlsched=1 -btleadvnodupfilter` to the tested set ([BOOT-FLAGS](BOOT-FLAGS.md#experimental)); they work only from 0.7.0-alpha.1, and in 0.7.0-alpha.1 the scheduler runs on AX210-family cards only (0.7.0-alpha.2 adds the AX200 family). On the project's hackintosh (AX211) connects take about 1 to 2 s, the first send fails much less often, and Mac → iPhone sends no longer sit on "Waiting". The Mac's announcement now reaches the iPhone first, and with `-btleadvnodupfilter` the Mac notices at once when the iPhone asks for a link over Bluetooth. Please report your result and your card, with `ioreg -l -w0 | grep '"ITLAWDLSched'`.
 
 **Up to 0.6.0-beta.4, or without the flags,** this is the main known problem. The time goes into the iPhone finding the Mac's AirDrop service before any data moves, and it's worst when both devices have been idle. Cancelling and sending again usually connects quickly. Mac → iPhone can sit on "Waiting" too, less often.
 
-**Still on "Waiting" with the scheduler on?** An iPhone → Mac send can still sit on "Waiting" for about 45 s and then fail, mostly the first send after the iPhone has been locked for a minute or two. Cancel it and send again: the second try connects within a few seconds. The iPhone's own logs show why. Right after it brings its AirDrop link to the Mac up, it refuses its first connection attempt with "No network route", even though its route to the Mac is already in place, and it doesn't try again until that 45 s timeout. The refusal comes from iOS, so the driver can't prevent it so far.
+**Still on "Waiting" with the scheduler on?** An iPhone → Mac send can still sit on "Waiting" and time out after the iPhone was locked or its Wi-Fi/AirDrop restarted, especially when the iPhone is on the same Wi-Fi network. Cancel it and send again: the second try usually connects within a few seconds. Two separate causes have been seen in logs: on the iPhone side, iOS sometimes refuses its first connection attempt with "No network route" for 45 s; on the driver side, a stale peer station left over after macOS uncached the iPhone can block ACKs until the next try (planned for 0.7.0-beta.2).
 
 **Both directions stay on "Waiting"?** Check that the Mac is connected to a Wi-Fi network. The AirDrop listener runs beside the Wi-Fi connection, so with Wi-Fi on but no network joined, AirDrop can't connect (a known limitation; a real Mac doesn't need a network).
 
@@ -119,7 +119,7 @@ In a busy area, with many networks in range, the Wi-Fi menu and System Settings 
 
 ## A new Bluetooth LE mouse or keyboard won't pair
 
-Fixed in BTLEAdvFixup 0.9.1 (from 0.5.4-beta.2, #27). Earlier versions, with IntelBTPatcher disabled, let a new LE mouse or keyboard connect but never finish pairing; devices paired before kept working. Update BTLEAdvFixup. If a device still won't pair with 0.9.1, check `ioreg -l -w0 -d 1 | grep -E '"BTLEAdv(PipeHooks|LengthRewrites|LengthFailures)"'` while pairing (`PipeHooks` should be 5, and `LengthRewrites` should go up) and report it.
+Fixed in BTLEAdvFixup 0.9.1 (from 0.5.4-beta.2, #27). Earlier versions, with IntelBTPatcher disabled, let a new LE mouse or keyboard connect but never finish pairing; devices paired before kept working. Update BTLEAdvFixup. If a device still won't pair with 0.9.1, check `ioreg -l -w0 -d 1 | grep -E '"BTLEAdv(PipeHooks|LengthRewrites|LengthFailures)"'` while pairing (`PipeHooks` should be 5 on Tahoe and 6 on Sequoia and Sonoma, and `LengthRewrites` should go up) and report it.
 
 BTLEAdvFixup 0.9.2 (0.6.0-beta.1) also stops that fix from taking over the controller's event pipe when a pairing round doesn't finish ([PR #61](https://github.com/retropineaple/ForbiddenItlwm/pull/61)): with 0.9.1, that could leave USB devices unresponsive until a cold boot, or panic. `BTLEAdvLengthExpired` and `BTLEAdvLengthAborts` count rounds given up.
 
@@ -131,11 +131,11 @@ On one AX211 machine, AirPods Pro 3 went silent and disconnected within seconds 
 
 ## One device works, but an iPhone stays on "Waiting"
 
-The driver keeps block ack with one Apple device at a time, and keeps it for as long as that device has exchanged data in the last ten minutes. Another Mac or an iPad nearby can hold it, and the iPhone's requests are then dropped (#81). To check, run this while an iPhone send fails:
+Up to 0.7.0-alpha.4 (without `-itlawdlmultipeer`), the driver kept block ack with one Apple device at a time for up to ten minutes of data activity, so another Mac or an iPad nearby could hold it and leave an iPhone waiting (#81). From 0.7.0-beta.1, multi-device block ack (`-itlawdlmultipeer`) is on by default so each device gets its own firmware station and send aggregation (`#103`, confirmed by alikaylan for Mac sending to two devices). If you turned it off with `-itlawdlnomultipeer` or run an older release, check while an iPhone send fails:
 ```
-ioreg -l -w0 | grep -E '"ITLAWDLCoex(BaPeerAdded|BaOtherPeer|BaRequests)"'
+ioreg -l -w0 | grep -E '"ITLAWDLCoex(BaPeerAdded|BaOtherPeer|BaRequests|Peers)"'
 ```
-A high `ITLAWDLCoexBaOtherPeer` means another device holds it. Put that device to sleep, or turn its Wi-Fi off, for about ten minutes, then try the iPhone again. From 0.7.0-alpha.2 you can instead try `-itlawdlpeerhandoff` ([PR #50](https://github.com/retropineaple/ForbiddenItlwm/pull/50), opt-in): it hands the session to the iPhone once the other device is idle. `ITLAWDLCoexPeerHandoffRetired` counts the handovers; please report whether it helped. Or try the experimental `-itlawdlmultipeer` (from 0.7.0-alpha.2): each device gets its own block ack, so neither waits for the other. `ioreg -l -w0 | grep '"ITLAWDLCoexPeers"'` shows one entry per device; please report it with how the transfers went. Known issue: with `-itlawdlmultipeer`, Block Ack to a second device sometimes never starts, so the Mac sends to it frame by frame ([#103](https://github.com/retropineaple/ForbiddenItlwm/issues/103)).
+A high `ITLAWDLCoexBaOtherPeer` means another device holds slot 0. Update to 0.7.0-beta.1 (where `ITLAWDLCoexPeers` shows one entry per device), or try `-itlawdlpeerhandoff` ([PR #50](https://github.com/retropineaple/ForbiddenItlwm/pull/50), opt-in) to hand slot 0 over once the first device is idle (`ITLAWDLCoexPeerHandoffRetired` counts the handovers). Without either, putting the other device to sleep or turning its Wi-Fi off for ten minutes clears slot 0.
 
 The two devices can also use different AirDrop channels, for example the iPhone 44 and an iPad 149 (`ITLAWDLCoexPeer5GHz` shows the last device heard). The listener is on one 5 GHz channel at a time, so the device on the other channel reaches the Mac only in its few slots there ([#45](https://github.com/retropineaple/ForbiddenItlwm/issues/45)). From 0.7.0-alpha.4, `itlawdlsched=1` follows both: when macOS's plan names a second channel, the listener visits it in those slots, and `ITLAWDLSchedSecond` shows the visits. This is experimental and was tested here only with a simulated second channel. It can only use a channel the card's firmware lets the Mac send on.
 
@@ -169,9 +169,9 @@ Without BTLEAdvFixup (BlueToolFixup alone, with any Bluetooth card), a restart b
 
 Seen on one Sequoia 15.8.3 Mac ([#121](https://github.com/retropineaple/ForbiddenItlwm/issues/121)). The Mac panics about a second into boot, and the panic's backtrace names `as.vit9696.Lilu` and `org.forbiddenitlwm.BTLEAdvFixup`. Removing `-btleadv` makes it boot. Lilu crashes while it looks up the APFS function BTLEAdvFixup hooks for the #62 fix. Without `keepsyms=1`, macOS frees the symbol table of its boot kexts about a second into boot, at nearly the same moment APFS loads. When APFS loads after that, the lookup reads freed memory. On the project's hackintosh, APFS loaded 84 ms before the table was freed.
 
-Until the next release, add `keepsyms=1` to boot-args. The table then stays in memory and the lookup works.
+On 0.7.0-alpha.4 and older, add `keepsyms=1` to boot-args. The table then stays in memory and the lookup works.
 
-From the next release, BTLEAdvFixup finds that function when Lilu starts, before the table is freed, and no longer looks it up when APFS loads, so it works with or without `keepsyms=1`. Check:
+From 0.7.0-beta.1 (BTLEAdvFixup 0.9.9), BTLEAdvFixup finds that function when Lilu starts, before the table is freed, and no longer looks it up when APFS loads, so it works with or without `keepsyms=1`. Check:
 
 ```bash
 ioreg -l -w0 | grep -E '"BTLEAdv(VerifyHook|VerifyLookup|VerifyLookupMatch)"'

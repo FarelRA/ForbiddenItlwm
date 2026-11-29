@@ -66,10 +66,11 @@ static void patched_cs_validate_page(vnode_t vp, memory_object_t pager, memory_o
     }
     FunctionCast(patched_cs_validate_page, orig_cs_validate)(vp, pager, page_offset, data, validated_p, tainted_p, nx_p);
     // Each set only matches its own bluetoothd build; on any other build nothing changes.
-    for (const auto &patch : BTLEAdv::kPatches)
-        if ((!patch.scanningOnly || patchScanning) && (!patch.dupFilter || patchDuplicateFilter))
-            KernelPatcher::findAndReplace(const_cast<void *>(data), PAGE_SIZE, patch.find, patch.size,
-                                          patch.replace, patch.size);
+    if (data)
+        for (const auto &patch : BTLEAdv::kPatches)
+            if ((!patch.scanningOnly || patchScanning) && (!patch.dupFilter || patchDuplicateFilter))
+                KernelPatcher::findAndReplace(const_cast<void *>(data), PAGE_SIZE, patch.find, patch.size,
+                                              patch.replace, patch.size);
     if (!keep)
         return;
     // Every recorded patch back, BlueToolFixup's included when its hook isn't in this chain. Only after a validation
@@ -324,7 +325,7 @@ static IOReturn patched_device_request(void *that, IOService *provider, Standard
             hciLength = min(size_t(request.wLength), sizeof(hci));
             lilu_os_memcpy(hci, data, hciLength);
         } else if (descriptor && descriptor->prepare(kIODirectionOut) == kIOReturnSuccess) {
-            hciLength = min(size_t(descriptor->getLength()), sizeof(hci));
+            hciLength = min(size_t(request.wLength), min(size_t(descriptor->getLength()), sizeof(hci)));
             descriptor->readBytes(0, hci, hciLength);
             descriptor->complete(kIODirectionOut);
         }
@@ -469,20 +470,20 @@ static void captureInterruptPipe(void *that, StandardUSB::EndpointDescriptor con
 }
 
 // The pipe is created through one of two overloads, depending on the macOS version.
-static int patched_init_pipe(void *that, StandardUSB::EndpointDescriptor const *descriptor,
-                             StandardUSB::SuperSpeedEndpointCompanionDescriptor const *companion, void *controller,
-                             IOUSBHostDevice *device, void *interface, unsigned char a7, unsigned short a8) {
-    const int result = FunctionCast(patched_init_pipe, orig_init_pipe)(that, descriptor, companion, controller, device,
-                                                                       interface, a7, a8);
+static bool patched_init_pipe(void *that, StandardUSB::EndpointDescriptor const *descriptor,
+                              StandardUSB::SuperSpeedEndpointCompanionDescriptor const *companion, void *controller,
+                              IOUSBHostDevice *device, void *interface, unsigned char a7, unsigned short a8) {
+    const bool result = FunctionCast(patched_init_pipe, orig_init_pipe)(that, descriptor, companion, controller, device,
+                                                                        interface, a7, a8);
     captureInterruptPipe(that, descriptor, device);
     return result;
 }
 
-static int patched_init_pipe_config(void *that, StandardUSB::EndpointDescriptor const *descriptor,
-                                    StandardUSB::ConfigurationDescriptor const *config, void *controller,
-                                    IOUSBHostDevice *device, void *interface, unsigned char a7, unsigned short a8) {
-    const int result = FunctionCast(patched_init_pipe_config, orig_init_pipe_config)(that, descriptor, config, controller,
-                                                                                     device, interface, a7, a8);
+static bool patched_init_pipe_config(void *that, StandardUSB::EndpointDescriptor const *descriptor,
+                                     StandardUSB::ConfigurationDescriptor const *config, void *controller,
+                                     IOUSBHostDevice *device, void *interface, unsigned char a7, unsigned short a8) {
+    const bool result = FunctionCast(patched_init_pipe_config, orig_init_pipe_config)(that, descriptor, config, controller,
+                                                                                      device, interface, a7, a8);
     captureInterruptPipe(that, descriptor, device);
     return result;
 }
@@ -695,9 +696,13 @@ PluginConfiguration ADDPR(config) {
                 }
                 uint32_t state = 3;
                 if (from) {
-                    orig_apfs_verify = patcher.routeFunctionLong(from, reinterpret_cast<mach_vm_address_t>(patched_apfs_verify), true);
-                    state = orig_apfs_verify ? 1 : 0;
-                    if (!orig_apfs_verify) {
+                    patcher.clearError();
+                    const mach_vm_address_t routed =
+                        patcher.routeFunctionLong(from, reinterpret_cast<mach_vm_address_t>(patched_apfs_verify), true);
+                    const bool ok = patcher.getError() == KernelPatcher::Error::NoError && routed && routed != EINVAL;
+                    orig_apfs_verify = ok ? routed : 0;
+                    state = ok ? 1 : 0;
+                    if (!ok) {
                         SYSLOG("btleadv", "failed to route the integrity check");
                         patcher.clearError();
                     }

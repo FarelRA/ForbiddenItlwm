@@ -8,6 +8,7 @@ These scripts are for testers. None of them changes your system's settings or fi
 | `collect_hw_macos.sh` | macOS | Writes a hardware report for adding or debugging support |
 | `collect_hw_linux.sh` | Linux | Writes a richer hardware report, from a Linux live USB on the same laptop, for cards the driver doesn't support yet |
 | `airdrop_measure.sh` | macOS | Measures AirDrop transfer speed and connect times in both directions, from macOS's own AirDrop log |
+| `awdl_frame_dump.py` | macOS | Decodes `ITLAWDLFrameDumpTx`/`Rx` (collected with `-itlawdlframedump`), printing sync and election fields with shortened addresses and no device names |
 
 ## 1. Check
 
@@ -66,7 +67,7 @@ Leave it running, then send and receive files with AirDrop. For each transfer it
 
 - **Mac → iPhone:** macOS's own timings for the connection (HELLO) and the request (ASK, which includes the iPhone accepting), and the total time.
 - **iPhone → Mac:** the time from the first connection the iPhone opens to its request, and from the request to the end of the data. The moment you tap the Mac on the iPhone isn't visible on the Mac, so the time before that first connection isn't counted.
-- With ForbiddenItlwm's AirDrop build running, it also prints the listener's channel, the block-ack state and how many of the iPhone's 16 time slots it spends on that channel.
+- With ForbiddenItlwm's AirDrop build running, it also prints the listener's channel, the block-ack state, how many of the iPhone's 16 time slots it spends on that channel, each device's slot and the scheduler's state, keeping concurrent transfers apart.
 
 It prints and saves only sizes, speeds and timings: no file names, device names or addresses.
 
