@@ -3503,6 +3503,14 @@ IOReturn AirportItlwm::setHardwareAddress(const void *addrP, UInt32 addrBytes)
     if_setlladdr(&fHalService->get80211Controller()->ic_ac.ac_if, (const UInt8 *)addrP);
 #ifdef AIRPORT_WCL
     if (ic->ic_if.if_flags & IFF_RUNNING) {
+        // A real Mac's driver applies a new address with firmware commands and never reloads the firmware for it
+        // (AppleBCMWLANBGScanAdapter::generateAndApplyNewPrivateMACForScans, called from powerOn). The reload left
+        // macOS refusing scans for about 60 s after boot on some Macs (#130). Apply it in place where the HAL can
+        // (no station set up); restart the firmware only where it can't.
+        const IOReturn applied = fHalService->applyMacAddress();
+        itlWCLTrace('m', 1, uint32_t(applied), 0);
+        if (applied == kIOReturnSuccess)
+            return kIOReturnSuccess;
         ic->ic_wcl_mac_reconfig = true;
 #else
     if (fHalService->get80211Controller()->ic_state > IEEE80211_S_INIT) {
