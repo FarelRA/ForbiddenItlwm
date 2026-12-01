@@ -179,6 +179,8 @@ ioreg -l -w0 | grep -E '"BTLEAdv(VerifyHook|VerifyLookup|VerifyLookupMatch)"'
 
 `BTLEAdvVerifyLookup` is 1 when the early lookup found it, and `BTLEAdvVerifyHook` is 1 when the hook is in place. With `keepsyms=1`, `BTLEAdvVerifyLookupMatch` is 1 when Lilu's own lookup gives the same address. `BTLEAdvVerifyHook` 3 means the early lookup failed and, without `keepsyms=1`, the hook was left out rather than risk the crash.
 
+**BTLEAdvFixup 0.9.9 with another plugin that hooks the same APFS function** ([#121](https://github.com/retropineaple/ForbiddenItlwm/issues/121), for example a NootedRed fork). The panic says `trying to use long jump on top of slotted jump, please use routeMultipleLong`, and it happens only when the other plugin loads before BTLEAdvFixup. Move BTLEAdvFixup above that plugin in `Kernel > Add`, or use BTLEAdvFixup 0.9.8. From BTLEAdvFixup 0.9.10, with `keepsyms=1` the two hooks share the function in either order. Without `keepsyms=1`, BTLEAdvFixup leaves its hook out (`BTLEAdvVerifyHook` 4) instead of panicking.
+
 If it still panics, add `-btleadvnoapfs` to boot-args (keep `-btleadv`): BTLEAdvFixup then skips that hook, and all its patches still apply. The cost is the crash in the section above: after a day or two of uptime, `bluetoothd` can crash and Bluetooth stays off until you restart. `BTLEAdvVerifyHook` is 2 with the flag. Please post the new panic in #121.
 
 ## Wi-Fi is off or greyed out, and there's no `en0`

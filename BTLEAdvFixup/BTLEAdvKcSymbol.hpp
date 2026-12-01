@@ -172,4 +172,19 @@ inline uint32_t kcFindSymbol(void *ctx, KcReader read, uint64_t kcHeader, const 
     }
     return KcNoSymbol;
 }
+
+// Whether routing by address with routeFunctionLong would make Lilu panic, given the function's first 6 bytes.
+// Another plugin may have routed the function already (a NootedRed fork also hooks _apfs_vnop_verify, #121).
+// Lilu's readChain() recognises two jumps at a routed function: E9 rel32 (short) and FF 25 disp32. FF 25 with
+// disp 0 is its long jump, which a long route can chain onto. With a nonzero disp it's the slotted (medium) jump
+// that routeMultipleLong writes, and a short jump can't be chained at all: Lilu panics on both unless the new route
+// also comes through routeMultipleLong ("trying to use long jump on top of slotted jump"). That needs a lookup by
+// name, which isn't safe without keepsyms=1, so the hook is skipped instead.
+inline bool routeByAddressWouldPanic(const uint8_t *code) {
+    if (code[0] == 0xe9)
+        return true;
+    if (code[0] == 0xff && code[1] == 0x25)
+        return (uint32_t(code[2]) | uint32_t(code[3]) << 8 | uint32_t(code[4]) << 16 | uint32_t(code[5]) << 24) != 0;
+    return false;
+}
 }  // namespace BTLEAdv

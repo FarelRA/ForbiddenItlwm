@@ -673,7 +673,8 @@ PluginConfiguration ADDPR(config) {
         });
         // Routed on its own: if it fails, bluetoothd is still patched, as before. BTLEAdvVerifyHook: 1 routed,
         // 0 failed, 2 skipped by -btleadvnoapfs, 3 skipped because the address wasn't found early and, without
-        // keepsyms=1, a lookup by name now could read freed memory.
+        // keepsyms=1, a lookup by name now could read freed memory, 4 skipped because another plugin routed it
+        // first and, without keepsyms=1, routing on top of its jump would make Lilu panic.
         if (noApfs) {
             SYSLOG("btleadv", "-btleadvnoapfs: APFS integrity check hook skipped");
             noteHook("BTLEAdvVerifyHook", 2);
@@ -684,18 +685,34 @@ PluginConfiguration ADDPR(config) {
                 mach_vm_address_t from = apfsVerifyAddress;
                 if (from && size && (from < address || from - address >= size))
                     from = 0;   // not inside the APFS that loaded
+                mach_vm_address_t byName = 0;
                 if (keepSymbols) {
-                    // The symbols stay mapped, so Lilu's own lookup is safe: check the early address against it,
-                    // and use it if the early one is missing or differs.
-                    const mach_vm_address_t byName = patcher.solveSymbol(index, "_apfs_vnop_verify", address, size);
+                    // The symbols stay mapped, so Lilu's own lookup is safe: check the early address against it.
+                    byName = patcher.solveSymbol(index, "_apfs_vnop_verify", address, size);
                     patcher.clearError();
                     if (from)
                         noteHook("BTLEAdvVerifyLookupMatch", byName == from ? 1 : 0);
-                    if (byName)
-                        from = byName;
                 }
                 uint32_t state = 3;
-                if (from) {
+                if (byName) {
+                    // By name, Lilu's multi-route call chains with another plugin's route of the same function,
+                    // in either load order (#121: a NootedRed fork also hooks it, and routeFunctionLong panics on
+                    // top of its slotted jump). 0.9.8 routed this way; it's only safe with the symbols mapped.
+                    KernelPatcher::RouteRequest route("_apfs_vnop_verify", patched_apfs_verify, orig_apfs_verify);
+                    patcher.clearError();
+                    const bool ok = patcher.routeMultipleLong(index, &route, 1, address, size);
+                    if (!ok) {
+                        orig_apfs_verify = 0;
+                        SYSLOG("btleadv", "failed to route the integrity check");
+                    }
+                    patcher.clearError();
+                    state = ok ? 1 : 0;
+                } else if (from && BTLEAdv::routeByAddressWouldPanic(reinterpret_cast<const uint8_t *>(from))) {
+                    // Another plugin routed it first with a jump only routeMultipleLong can chain onto, and that
+                    // needs a lookup by name. Left out instead of letting Lilu panic.
+                    SYSLOG("btleadv", "integrity check hook skipped: another plugin already routes it, boot with keepsyms=1 to share it");
+                    state = 4;
+                } else if (from) {
                     patcher.clearError();
                     const mach_vm_address_t routed =
                         patcher.routeFunctionLong(from, reinterpret_cast<mach_vm_address_t>(patched_apfs_verify), true);

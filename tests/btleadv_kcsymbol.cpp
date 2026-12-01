@@ -168,6 +168,20 @@ int main(int argc, char **argv) {
             bad |= realKC(argv[i]);
         return bad;
     }
+    {   // routing by address on top of another plugin's route (#121): Lilu's short and slotted jumps would panic
+        const uint8_t prologue[6] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57};   // push rbp; mov rbp, rsp; ...
+        const uint8_t shortJump[6] = {0xe9, 0x10, 0x20, 0x30, 0x40, 0x90};
+        const uint8_t slotted[6] = {0xff, 0x25, 0x00, 0x10, 0x00, 0x00};    // jmp [rip+0x1000]
+        const uint8_t slottedHigh[6] = {0xff, 0x25, 0x00, 0x00, 0x00, 0x80};
+        const uint8_t longJump[6] = {0xff, 0x25, 0x00, 0x00, 0x00, 0x00};   // jmp [rip+0]: Lilu's long jump
+        const uint8_t otherFf[6] = {0xff, 0x15, 0x00, 0x10, 0x00, 0x00};    // call [rip+...], not a route
+        assert(!routeByAddressWouldPanic(prologue));
+        assert(routeByAddressWouldPanic(shortJump));
+        assert(routeByAddressWouldPanic(slotted));
+        assert(routeByAddressWouldPanic(slottedHigh));
+        assert(!routeByAddressWouldPanic(longJump));
+        assert(!routeByAddressWouldPanic(otherFf));
+    }
     Layout L;
     uint64_t v = 1;
     {   // found: the defined symbol, not the debugging entry or the names around it

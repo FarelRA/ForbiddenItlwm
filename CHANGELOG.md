@@ -2,6 +2,11 @@
 
 **Release names.** `x.y.z-stage.n`: `alpha` releases bring new or untested changes for testers; `beta` releases are tested on the project's hackintosh; `n` counts the builds of one version. `z` counts fixes after a stable release, so it stays 0 until a version is declared stable, and 1.0.0 will be the first stable release. Releases up to 0.5.3 were named `-test1` (now alpha) and `-beta1`.
 
+## 0.7.0-beta.2 (not released yet)
+
+**Bluetooth: BTLEAdvFixup 0.9.10**
+- **No more boot panic when another plugin also hooks APFS's integrity check** ([#121](https://github.com/retropineaple/ForbiddenItlwm/issues/121)). Some NootedRed forks hook the same function. When one loaded before BTLEAdvFixup 0.9.9, Lilu panicked at boot with "trying to use long jump on top of slotted jump". With `keepsyms=1` the two hooks now share the function in either order. Without it, BTLEAdvFixup leaves its hook out and `BTLEAdvVerifyHook` shows 4. Tested here for regressions only (keepsyms path, AirDrop both ways); the NootedRed case still needs a report.
+
 ## 0.7.0-beta.1
 
 Fixes and new defaults from alpha.4's results. The AirDrop scheduler and multi-device Block Ack (`-itlawdlmultipeer`, [#103](https://github.com/retropineaple/ForbiddenItlwm/issues/103)) are on by default, AirDrop keeps working with the iPhone on the same Wi-Fi network (including the entry-0 post-boot stall fix), iPhone hotspots show up in scans, WPA3-Personal enforces SAE before accepting EAPOL frames, and two boot panics are fixed (Sonoma, and BTLEAdvFixup without `keepsyms=1`). **BTLEAdvFixup 0.9.9.**
