@@ -14,7 +14,7 @@ int main() {
     // A data peer is asked for at once, then not again within a second, then again after it.
     {
         static PeerCacheRequests c{};
-        const uint8_t peers[1][6] = {{0x06, 0x11, 0x22, 0x33, 0x44, 0x55}};
+        const DataPeer peers[1] = {{{0x06, 0x11, 0x22, 0x33, 0x44, 0x55}, 0, 0}};
         assert(c.due(peers, 1, 5000000, out, 12) == 1 && !memcmp(out[0], phone, 6));
         assert(c.due(peers, 1, 5400000, out, 12) == 0);
         assert(c.due(peers, 1, 6000000, out, 12) == 1);
@@ -25,7 +25,7 @@ int main() {
     // Once IO80211 says the peer was cached already, it isn't asked for again.
     {
         static PeerCacheRequests c{};
-        const uint8_t peers[1][6] = {{0x06, 0x11, 0x22, 0x33, 0x44, 0x55}};
+        const DataPeer peers[1] = {{{0x06, 0x11, 0x22, 0x33, 0x44, 0x55}, 0, 0}};
         assert(c.due(peers, 1, 1000000, out, 12) == 1);
         c.answered(phone, 0);   // not cached before this call (IO80211 sent its add)
         assert(c.due(peers, 1, 2000000, out, 12) == 1);
@@ -38,7 +38,7 @@ int main() {
     // An add request queues add indication 1 with the request's version and peer; posting it marks the peer cached.
     {
         static PeerCacheRequests c{};
-        const uint8_t peers[1][6] = {{0x06, 0x11, 0x22, 0x33, 0x44, 0x55}};
+        const DataPeer peers[1] = {{{0x06, 0x11, 0x22, 0x33, 0x44, 0x55}, 0, 0}};
         assert(c.due(peers, 1, 1000000, out, 12) == 1);
         assert(c.requested(PeerCacheRequests::kOpAdd, 7, phone));
         PeerCacheRequests::Indication in;
@@ -93,10 +93,10 @@ int main() {
     // is asked for again even if it was cached (IO80211 answers "already cached" then).
     {
         static PeerCacheRequests c{};
-        uint8_t peers[3][6];
-        memcpy(peers[0], group, 6);
-        memcpy(peers[1], empty, 6);
-        memcpy(peers[2], phone, 6);
+        DataPeer peers[3] = {};
+        memcpy(peers[0].addr, group, 6);
+        memcpy(peers[1].addr, empty, 6);
+        memcpy(peers[2].addr, phone, 6);
         assert(c.due(peers, 3, 1000000, out, 12) == 1 && !memcmp(out[0], phone, 6));
         c.answered(phone, 1);
         assert(c.due(peers, 0, 2000000, out, 12) == 0 && c.forgotten == 1 && !c.find(phone));
@@ -107,13 +107,13 @@ int main() {
     // At most `max` asks per tick; the rest wait for the next one. More peers than slots never overrun.
     {
         static PeerCacheRequests c{};
-        uint8_t peers[20][6];
+        DataPeer peers[20] = {};
         for (unsigned i = 0; i < 20; ++i) {
-            memcpy(peers[i], mac2, 6);
-            peers[i][5] = uint8_t(i + 10);
+            memcpy(peers[i].addr, mac2, 6);
+            peers[i].addr[5] = uint8_t(i + 10);
         }
         assert(c.due(peers, 3, 1000000, out, 2) == 2);
-        assert(c.due(peers, 3, 1000001, out, 2) == 1 && !memcmp(out[0], peers[2], 6));
+        assert(c.due(peers, 3, 1000001, out, 2) == 1 && !memcmp(out[0], peers[2].addr, 6));
         assert(c.due(peers, 20, 3000000, out, 12) == 12);   // the 12 slots, no more
         ++cases;
     }
@@ -131,6 +131,30 @@ int main() {
         PeerCacheRequests::Indication in;
         assert(c.next(&in) && !c.full());
         assert(c.requested(PeerCacheRequests::kOpDelete, 1, mac2) && c.full());
+        ++cases;
+    }
+
+    // Activity times: each given once, again only when newer; none for an untracked peer or one with no data yet.
+    {
+        static PeerCacheRequests c{};
+        DataPeer d = {{0x06, 0x11, 0x22, 0x33, 0x44, 0x55}, 0, 0};
+        uint64_t rx = 9, tx = 9;
+        assert(!c.activity(d, &rx, &tx) && rx == 0 && tx == 0);   // not seen by due() yet
+        assert(c.due(&d, 1, 1000000, out, 12) == 1);
+        assert(!c.activity(d, &rx, &tx));   // tracked, no data either way
+        d.rxUS = 900000;
+        d.txUS = 950000;
+        assert(c.activity(d, &rx, &tx) && rx == 900000 && tx == 950000);
+        assert(!c.activity(d, &rx, &tx) && rx == 0 && tx == 0);   // nothing newer
+        d.rxUS = 1200000;
+        assert(c.activity(d, &rx, &tx) && rx == 1200000 && tx == 0);
+        d.txUS = 800000;   // older than what was given: not given again
+        assert(!c.activity(d, &rx, &tx));
+        assert(c.rxGiven == 2 && c.txGiven == 1);
+        // Forgotten and seen again: given afresh.
+        assert(c.due(&d, 0, 3000000, out, 12) == 0 && !c.find(d.addr));
+        assert(c.due(&d, 1, 4000000, out, 12) == 1);
+        assert(c.activity(d, &rx, &tx) && rx == 1200000 && tx == 800000);
         ++cases;
     }
 

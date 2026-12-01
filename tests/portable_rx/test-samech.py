@@ -164,4 +164,7 @@ a=s.index('iwx_rx_mpdu_mq(struct');b=s.index("\nvoid ItlIwx::",a);assert hashlib
 # check and the hand-off are unchanged).
 # -itlscandiag: each beacon and probe response heard while macOS's scan runs is counted by channel and by the
 # name asked for (added lines only; every receive check and the hand-off are unchanged).
-a=s.index('iwx_rx_frame(struct');b=s.index("\nvoid ItlIwx::",a);assert hashlib.sha256(s[a:b].encode()).hexdigest()=='7fa8677aefe445343581d88970d5678df643bf1b544de4ee3d2f4e4690282609'
+# -itlpeercache: unicast data from a known peer to the Mac's own address also records its time on the peer slot
+# (dataRxUS), for IO80211's per-peer activity time (one added statement; every receive check and the hand-off are
+# unchanged).
+a=s.index('iwx_rx_frame(struct');b=s.index("\nvoid ItlIwx::",a);assert hashlib.sha256(s[a:b].encode()).hexdigest()=='94616c42e980b0bb8d53b8a0abe9201439ba7a6d704754624d9990f07351a4cc'

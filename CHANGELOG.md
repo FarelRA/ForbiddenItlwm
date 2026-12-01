@@ -4,6 +4,12 @@
 
 ## 0.7.0-beta.2 (not released yet)
 
+**AirDrop**
+- **macOS keeps an iPhone connected while data flows** (mode audit D1, [#122](https://github.com/retropineaple/ForbiddenItlwm/issues/122)). macOS drops a device from its connected ("cached") peers when it hasn't seen data to or from it for a few seconds. The driver's AirDrop data doesn't pass through the code in macOS that notes that, so macOS dropped the iPhone about every 4 s, even mid-transfer, and then planned AirDrop's air time as if no device were connected. After a few idle minutes the first send could then go over the router at a fraction of the speed. The driver now gives macOS the time of each device's last unicast data, received and sent, as a real Mac's data path does (only on the checked macOS builds, or with `-itlawdlanybuild`). `ITLAWDLPeerCache` counts them as `activity rx`/`tx`.
+
+**Diagnostics (read-only)**
+- `-itlawdlframedump` keeps every sync frame the Mac builds whole (the last 64), checks each one's TLV structure (`ITLAWDLFrameDumpBad`), and `tools/compat/awdl_frame_capture.py` saves them for minutes.
+
 **Bluetooth: BTLEAdvFixup 0.9.10**
 - **No more boot panic when another plugin also hooks APFS's integrity check** ([#121](https://github.com/retropineaple/ForbiddenItlwm/issues/121)). Some NootedRed forks hook the same function. When one loaded before BTLEAdvFixup 0.9.9, Lilu panicked at boot with "trying to use long jump on top of slotted jump". With `keepsyms=1` the two hooks now share the function in either order. Without it, BTLEAdvFixup leaves its hook out and `BTLEAdvVerifyHook` shows 4. Tested here for regressions only (keepsyms path, AirDrop both ways); the NootedRed case still needs a report.
 

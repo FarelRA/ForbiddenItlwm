@@ -17,6 +17,12 @@
 //    "being cached" to the firmware's list), 3 after a delete (handlePeerDeleteIndication lowers the count). On awdl0
 //    IO80211AWDLPeerManager::reportDataPathEvents passes 0x33 to IO80211PeerManager's handler while AWDL is on
 //    (26.7.2 jump table), so the count can fall again, which the earlier comment here said it could not.
+// 3. IO80211 uncaches a peer again (IO80211AWDLPeer::monitorCachedPeerActivity, "Cache REMOVAL") once its last
+//    queued packet, last unicast received, last send success and last cache attempt are all older than its
+//    timeout. IO80211's data path sets the first two on every packet (IO80211Peer::setLastQueuePacket,
+//    setLastRxUnicastLinkActivity); ours doesn't pass through it, so the peer was uncached every ~4 s mid-transfer
+//    (15 times in 100 s, 2026-11-29, its RxPkts and txOk all 0). The driver gives IO80211 the times of its own last
+//    unicast data received from and queued to the peer, each when it is newer than the one given before.
 // Indications are queued by the request and posted later from the driver's timer, never from inside IO80211's call.
 // Everything here runs on the driver's work loop (IO80211's ioctls and the driver's timers share it).
 #pragma once
@@ -25,6 +31,13 @@
 #include <string.h>
 
 namespace ItlAWDL {
+
+// One peer AWDL data flows with: its address and its last unicast data received and sent (driver uptime, us;
+// 0 = none).
+struct DataPeer {
+    uint8_t addr[6];
+    uint64_t rxUS, txUS;
+};
 
 struct PeerCacheRequests {
     static constexpr unsigned kPeers = 12;          // the driver's AWDL peer slots
@@ -36,6 +49,7 @@ struct PeerCacheRequests {
         uint8_t mac[6];
         bool used, cached;
         uint64_t askedUS;   // last cachePeer call, 0 = never
+        uint64_t rxGivenUS, txGivenUS;   // the activity times last given to IO80211
     };
     struct Indication {
         uint8_t mac[6];
@@ -45,7 +59,7 @@ struct PeerCacheRequests {
     Peer peers[kPeers];
     Indication ring[kIndications];
     uint32_t head, tail;   // ring: written at head, read at tail
-    uint32_t asks, alreadyCached, dropped, posted, forgotten;
+    uint32_t asks, alreadyCached, dropped, posted, forgotten, rxGiven, txGiven;
 
     static bool same(const uint8_t *a, const uint8_t *b) { return !memcmp(a, b, 6); }
 
@@ -58,13 +72,13 @@ struct PeerCacheRequests {
 
     // From the peers AWDL data flows with now, the ones to ask IO80211 to cache, at most `max`. A peer no longer in
     // the list is forgotten (IO80211 keeps or drops it from its cache by its own rules).
-    unsigned due(const uint8_t (*dataPeers)[6], unsigned count, uint64_t nowUS, uint8_t (*out)[6], unsigned max) {
+    unsigned due(const DataPeer *dataPeers, unsigned count, uint64_t nowUS, uint8_t (*out)[6], unsigned max) {
         for (unsigned i = 0; i < kPeers; ++i) {
             if (!peers[i].used)
                 continue;
             bool present = false;
             for (unsigned j = 0; j < count && !present; ++j)
-                present = same(peers[i].mac, dataPeers[j]);
+                present = same(peers[i].mac, dataPeers[j].addr);
             if (!present) {
                 peers[i].used = false;
                 ++forgotten;
@@ -72,7 +86,7 @@ struct PeerCacheRequests {
         }
         unsigned n = 0;
         for (unsigned j = 0; j < count; ++j) {
-            const uint8_t *mac = dataPeers[j];
+            const uint8_t *mac = dataPeers[j].addr;
             if ((mac[0] & 1) || !(mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]))
                 continue;   // group or empty address
             Peer *p = find(mac);
@@ -86,6 +100,7 @@ struct PeerCacheRequests {
                 p->used = true;
                 p->cached = false;
                 p->askedUS = 0;
+                p->rxGivenUS = p->txGivenUS = 0;
             }
             if (p->cached || (p->askedUS && nowUS - p->askedUS < kAskIntervalUS) || n >= max)
                 continue;
@@ -94,6 +109,24 @@ struct PeerCacheRequests {
             ++asks;
         }
         return n;
+    }
+
+    // The activity times to give IO80211 for a data peer (after due() saw it): each one newer than the one given
+    // before, else 0. False when there is nothing new (or the peer isn't tracked).
+    bool activity(const DataPeer &d, uint64_t *rxUS, uint64_t *txUS) {
+        *rxUS = *txUS = 0;
+        Peer *p = find(d.addr);
+        if (!p)
+            return false;
+        if (d.rxUS && d.rxUS > p->rxGivenUS) {
+            *rxUS = p->rxGivenUS = d.rxUS;
+            ++rxGiven;
+        }
+        if (d.txUS && d.txUS > p->txGivenUS) {
+            *txUS = p->txGivenUS = d.txUS;
+            ++txGiven;
+        }
+        return *rxUS || *txUS;
     }
 
     // cachePeer's answer: `already` 1 when IO80211 had the peer cached before the call.

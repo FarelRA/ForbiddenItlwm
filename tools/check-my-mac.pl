@@ -282,6 +282,10 @@ if (!$iom) {
         umi   => '__ZN22IO80211AWDLPeerManager13sendUnicastMI',
         rssi  => '__ZN22IO80211AWDLPeerManager32determineAndSetEdgeRssiThreshold',
         vt    => '__ZTV19IO80211AWDLProtocol',
+        # Imported for the peer activity times (AWDLPeerCache.hpp); the kext doesn't load without them.
+        find  => '__ZN18IO80211PeerManager8findPeerEPh',
+        lrx   => '__ZN11IO80211Peer28setLastRxUnicastLinkActivityEy',
+        lq    => '__ZN11IO80211Peer18setLastQueuePacketEy',
     );
     my ($sym, $addrs) = symbols($io, $iom, values %fn);
     my %code;

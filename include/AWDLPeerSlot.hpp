@@ -61,6 +61,9 @@ struct PeerSlot {
     uint32_t probeAsks = 0;
     uint64_t probeLastUS = 0;
     uint64_t probeUntilUS = 0, lastRxPayloadUS = 0;
+    // The last unicast data frame received from the peer and sent to it (driver uptime, us), for IO80211's own
+    // per-peer activity times (-itlpeercache, AWDLPeerCache.hpp). lastUS mixes both and other frames.
+    uint64_t dataRxUS = 0, dataTxUS = 0;
     // A further slot's own count of payload-sized frames to the peer (the bulk detector's input) and of our
     // ADDBA requests in the current round. Slot 0 uses the listener-wide awdlCoexTxDestFrames and BaTxAsks.
     uint32_t txFrames = 0, txAsks = 0;

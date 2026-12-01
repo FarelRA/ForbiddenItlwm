@@ -130,6 +130,7 @@ extern bool itlAWDLDefaults();
 #include <AWDLBlockAck.hpp>
 #include <AWDLPeerHandoff.hpp>
 #include <AWDLPeerSlot.hpp>
+#include <AWDLPeerCache.hpp>
 #include <AWDLChannelMix.hpp>
 #include <AWDLAirtime.hpp>
 #include <AWDLRxDup.hpp>
@@ -862,30 +863,46 @@ static uint64_t awdlSlotNextPublishUS;
 // -itlawdlframedump (opt-in only, never auto-enabled by itlawdlsched=3): our last built AWDL sync frames and the
 // last heard ones, raw, in the registry (AWDLFrameDump.hpp).
 static bool awdlFrameDump;
-static ItlAWDL::FrameDump awdlFrameDumpTx, awdlFrameDumpRx;
+static ItlAWDL::FrameDumpTx awdlFrameDumpTx;   // every frame we build, whole (AWDLFrameDump.hpp)
+static ItlAWDL::FrameDump awdlFrameDumpRx;
+static ItlAWDL::FrameDumpBad awdlFrameDumpBad; // our frames that failed frameTlvProblem
+static uint32_t awdlFrameBad, awdlFrameBadReason[5];
 static uint64_t awdlFrameDumpNextPublishUS;
 // AirportItlwmV2.cpp's sync frame builder: a frame it built. Stamped with awdlUptimeUS, the clock the heard frames
 // use, so the two dumps line up (the builder's own time is passed for reference only).
 void itlAWDLFrameDumpTx(const uint8_t *frame, size_t length, uint64_t)
 {
-    if (awdlFrameDump && ItlAWDL::frameDumpIsSync(frame, length))
-        (void)ItlAWDL::frameDumpNote(awdlFrameDumpTx, awdlUptimeUS(), frame, length, 0);
+    if (!awdlFrameDump || !ItlAWDL::frameDumpIsSync(frame, length))
+        return;
+    const uint64_t now = awdlUptimeUS();
+    (void)ItlAWDL::frameDumpNote(awdlFrameDumpTx, now, frame, length, 0, 0);
+    const unsigned problem = ItlAWDL::frameTlvProblem(frame, length);
+    if (problem) {
+        ++awdlFrameBad;
+        ++awdlFrameBadReason[problem < 5 ? problem : 0];
+        (void)ItlAWDL::frameDumpNote(awdlFrameDumpBad, now, frame, length, 0, 0);
+    }
 }
 static void awdlFrameDumpPublish()
 {
     IORegistryEntry *root = IORegistryEntry::getRegistryRoot();
     if (!root)
         return;
-    static uint8_t buffer[ItlAWDL::kFrameDumpEntries * (ItlAWDL::kFrameDumpHeader + ItlAWDL::kFrameDumpBytes)];
+    static uint8_t buffer[ItlAWDL::kFrameDumpTxEntries * (ItlAWDL::kFrameDumpHeader + ItlAWDL::kFrameDumpTxBytes)];
     size_t length = ItlAWDL::frameDumpSerialize(awdlFrameDumpTx, buffer, sizeof(buffer));
     if (length)
         root->setProperty("ITLAWDLFrameDumpTx", buffer, unsigned(length));
     length = ItlAWDL::frameDumpSerialize(awdlFrameDumpRx, buffer, sizeof(buffer));
     if (length)
         root->setProperty("ITLAWDLFrameDumpRx", buffer, unsigned(length));
-    char text[128];
-    snprintf(text, sizeof(text), "on; built kept %u skipped %u; heard kept %u skipped %u", awdlFrameDumpTx.next,
-             awdlFrameDumpTx.skipped, awdlFrameDumpRx.next, awdlFrameDumpRx.skipped);
+    length = ItlAWDL::frameDumpSerialize(awdlFrameDumpBad, buffer, sizeof(buffer));
+    if (length)
+        root->setProperty("ITLAWDLFrameDumpBad", buffer, unsigned(length));
+    char text[200];
+    snprintf(text, sizeof(text), "on; built kept %u skipped %u; heard kept %u skipped %u; bad TLV structure %u "
+             "(past end %u, left over %u, repeated %u, sequence length %u)", awdlFrameDumpTx.next,
+             awdlFrameDumpTx.skipped, awdlFrameDumpRx.next, awdlFrameDumpRx.skipped, awdlFrameBad,
+             awdlFrameBadReason[1], awdlFrameBadReason[2], awdlFrameBadReason[3], awdlFrameBadReason[4]);
     root->setProperty("ITLAWDLFrameDump", text);
 }
 static uint32_t awdlCoexDataRxNotCopied;
@@ -9065,17 +9082,23 @@ bool itlAWDLDataCounts(uint32_t *rxPkts, uint32_t *txPkts)
 // AirportItlwmV2.cpp, -itlpeercache (AWDLPeerCache.hpp): the AWDL peers that data went to or came from within
 // `withinUS`, the ones with a firmware station, at most `max`. IO80211 caches such a peer on its first unicast packet
 // on a real Mac; this driver's data doesn't pass through that code. 0 when the listener isn't up.
-unsigned itlAWDLDataPeers(uint8_t (*out)[6], unsigned max, uint64_t withinUS)
+// Also the times of each one's last unicast data received and sent (driver uptime, us; 0 = none), which IO80211's
+// data path would have recorded on the peer; *nowUS is the driver's uptime they are measured against.
+unsigned itlAWDLDataPeers(ItlAWDL::DataPeer *out, unsigned max, uint64_t withinUS, uint64_t *nowUS)
 {
-    if (!out || !max || !awdlCoexMultiActive)
+    if (!out || !max || !nowUS || !awdlCoexMultiActive)
         return 0;
     const uint64_t now = awdlUptimeUS();
+    *nowUS = now;
     unsigned n = 0;
     for (unsigned i = 0; i < ItlAWDL::kMaxPeerSlots && n < max; ++i) {
         const ItlAWDL::PeerSlot &s = awdlPeers[i];
         if (!s.added || !s.lastUS || now < s.lastUS || now - s.lastUS > withinUS)
             continue;
-        memcpy(out[n++], s.addr, 6);
+        memcpy(out[n].addr, s.addr, 6);
+        out[n].rxUS = s.dataRxUS <= now ? s.dataRxUS : 0;
+        out[n].txUS = s.dataTxUS <= now ? s.dataTxUS : 0;
+        ++n;
     }
     return n;
 }
@@ -9755,7 +9778,7 @@ awdlCoexDataPump(struct iwx_softc *sc, unsigned budget)
         if (own) {
             if (mbuf_len(next) >= 1200)
                 ++own->txFrames;
-            own->lastUS = awdlUptimeUS();
+            own->lastUS = own->dataTxUS = awdlUptimeUS();
         } else if (unicast && awdlPeerSlotsUsable > 1 &&
                    ((awdlPeer.added && !ItlAWDL::sameAddress(nextBytes + 4, awdlPeer.addr)) || awdlFirstPeerSlot())) {
             // Bulk to a peer without a station while slot 0 is another's: a candidate for a further slot.
@@ -9774,7 +9797,7 @@ awdlCoexDataPump(struct iwx_softc *sc, unsigned budget)
             if (mbuf_len(next) >= 1200)
                 ++awdlCoexTxDestFrames;
             if (awdlPeer.added && ItlAWDL::sameAddress(nextBytes + 4, awdlPeer.addr))
-                awdlPeer.lastUS = awdlUptimeUS();
+                awdlPeer.lastUS = awdlPeer.dataTxUS = awdlUptimeUS();
         }
         // Once a further slot's peer has agreed, all its unicast data takes its aggregation queue, in order:
         // while the queue is full (or earlier frames still wait) it waits here too.
@@ -10205,6 +10228,7 @@ awdlCoexBaAddPeer(struct iwx_softc *sc, ItlAWDL::PeerSlot &awdlPeer, const uint8
     awdlPeer.txRestUntilUS = 0;
     awdlPeer.probeTried = 0;
     awdlPeer.probeUntilUS = awdlPeer.lastRxPayloadUS = awdlPeer.txLastAggUS = 0;
+    awdlPeer.dataRxUS = awdlPeer.dataTxUS = 0;
     memcpy(awdlPeer.addr, peer, sizeof(awdlPeer.addr));
     awdlPeer.requests.keepPeer(peer);
     awdlPeer.lastUS = awdlUptimeUS();
@@ -12454,6 +12478,10 @@ iwx_rx_frame(struct iwx_softc *sc, mbuf_t m, int chanidx,
                     if (ItlAWDL::PeerSlot *dataSlot = ItlAWDL::addedSlotFor(awdlPeers, awdlPeerSlotsUsable, cf + 10)) {
                         ItlAWDL::PeerSlot &awdlPeer = *dataSlot;
                         awdlPeer.lastUS = awdlUptimeUS();
+                        // Unicast data from the peer to the Mac (receiver address), not to another device heard
+                        // while promiscuous.
+                        if (awdlCoexAddrKnown && ItlAWDL::sameAddress(cf + 4, awdlCoexAddr))
+                            awdlPeer.dataRxUS = awdlPeer.lastUS;
                         if (awdlCoexAddrKnown && ItlAWDL::sameAddress(view.destination, awdlCoexAddr))
                             (void)awdlCoexPeerKnown(cf + 10, awdlPeer.lastUS, true);
                         if (!(cf[4] & 1) && dataLen >= 1200) {

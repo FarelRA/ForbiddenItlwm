@@ -419,16 +419,25 @@ void ItlAWDLInterface::publishPeerCache()
 {
     char text[256];
     snprintf(text, sizeof(text), "adds %u deletes %u other %u refused %u; last op %u ver %u peer ..:%02x:%02x; "
-             "asked %u already cached %u, indications posted %u lost %u%s",
+             "asked %u already cached %u, indications posted %u lost %u; activity rx %u tx %u%s",
              peerCacheAdds, peerCacheDeletes, peerCacheOther, peerCacheRefused, peerCacheLastOp, peerCacheLastVersion,
              peerCacheLastPeer[0], peerCacheLastPeer[1], peerCache.asks, peerCache.alreadyCached, peerCache.posted,
-             peerCache.dropped, peerCacheAsk ? "" : " (not asking: -itlnopeercachereq)");
+             peerCache.dropped, peerCache.rxGiven, peerCache.txGiven,
+             peerCacheAsk ? "" : " (not asking: -itlnopeercachereq)");
     setProperty("ITLAWDLPeerCache", text);
 }
 
 // AWDLPeerCache.hpp. The indications first, so an add IO80211 sent last time is completed before the next ask.
 // APPLE80211_M_PEER_CACHE_CONTROL is message 51 (0x33), not named in our headers.
-extern unsigned itlAWDLDataPeers(uint8_t (*out)[6], unsigned max, uint64_t withinUS);
+extern unsigned itlAWDLDataPeers(ItlAWDL::DataPeer *out, unsigned max, uint64_t withinUS, uint64_t *nowUS);
+// IO80211's own exports (14.8.3 to the darwin 27 betas): the peer manager's lookup by address (no reference taken,
+// as IO80211's callers use it) and the two per-peer times its data path sets on every packet, in mach absolute time.
+extern "C" void *itlPeerManagerFindPeer(void *peerManager, const uint8_t *address)
+    __asm__("__ZN18IO80211PeerManager8findPeerEPh");
+extern "C" void itlPeerSetLastRxUnicast(void *peer, unsigned long long when)
+    __asm__("__ZN11IO80211Peer28setLastRxUnicastLinkActivityEy");
+extern "C" void itlPeerSetLastQueuePacket(void *peer, unsigned long long when)
+    __asm__("__ZN11IO80211Peer18setLastQueuePacketEy");
 void ItlAWDLInterface::runPeerCache()
 {
     if (!nativeState.accept || !peerCacheAccept)
@@ -443,16 +452,46 @@ void ItlAWDLInterface::runPeerCache()
         changed = true;
     }
     if (peerCacheAsk) {
-        uint8_t peers[ItlAWDL::PeerCacheRequests::kPeers][6];
+        ItlAWDL::DataPeer peers[ItlAWDL::PeerCacheRequests::kPeers];
         uint8_t due[ItlAWDL::PeerCacheRequests::kPeers][6];
-        const unsigned n = itlAWDLDataPeers(peers, ItlAWDL::PeerCacheRequests::kPeers, 2000000);
-        const unsigned d = peerCache.due(peers, n, itlAWDLUptimeUS(), due, ItlAWDL::PeerCacheRequests::kPeers);
+        uint64_t nowUS = 0;
+        const unsigned n = itlAWDLDataPeers(peers, ItlAWDL::PeerCacheRequests::kPeers, 2000000, &nowUS);
+        const unsigned d = peerCache.due(peers, n, nowUS, due, ItlAWDL::PeerCacheRequests::kPeers);
         for (unsigned i = 0; i < d; ++i) {
             // IO80211VirtualInterface::cachePeer: addPeerToFWCache with IO80211's own checks; the second argument
             // comes back 1 when the peer was cached already.
             unsigned int already = 0;
             cachePeer(reinterpret_cast<ether_addr *>(due[i]), &already);
             peerCache.answered(due[i], already);
+            changed = true;
+        }
+        // The data path's per-peer times, so IO80211 doesn't uncache a peer data still flows with. Only through the
+        // peer manager getPeerManager() returns when it is IO80211AWDLPeerManager (as itlReportAWDLData checks), and
+        // like it only on the verified builds (or with -itlawdlanybuild), where IO80211's uncaching rule was checked.
+        void *pm = n && (itlAWDLBuildVerified() || itlAWDLBuildForced())
+                       ? itlSkywalkGetPeerManager(static_cast<IO80211SkywalkInterface *>(this)) : nullptr;
+        if (pm && (reinterpret_cast<uintptr_t>(pm) < 0xffffff8000000000ULL ||
+                   *reinterpret_cast<const uintptr_t *>(pm) !=
+                       reinterpret_cast<uintptr_t>(itlNativeAWDLPeerManagerVtable + 2)))
+            pm = nullptr;
+        for (unsigned i = 0; pm && i < n; ++i) {
+            // Looked up first: a time counts as given only once IO80211 has the peer to give it to.
+            void *peer = itlPeerManagerFindPeer(pm, peers[i].addr);
+            if (!peer)
+                continue;
+            uint64_t rxUS = 0, txUS = 0;
+            if (!peerCache.activity(peers[i], &rxUS, &txUS))
+                continue;
+            // Driver uptime is clock_get_uptime's, the same clock as mach_absolute_time.
+            uint64_t abs = 0;
+            if (rxUS) {
+                nanoseconds_to_absolutetime(rxUS * 1000, &abs);
+                itlPeerSetLastRxUnicast(peer, abs);
+            }
+            if (txUS) {
+                nanoseconds_to_absolutetime(txUS * 1000, &abs);
+                itlPeerSetLastQueuePacket(peer, abs);
+            }
             changed = true;
         }
     }
