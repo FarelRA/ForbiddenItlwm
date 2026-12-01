@@ -735,6 +735,27 @@ PluginConfiguration ADDPR(config) {
         lilu.onKextLoadForce(&usbHostInfo, 1, [](void *, KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
             if (index != usbHostInfo.loadIndex || !hciLock)
                 return;
+            // Another plugin that loaded earlier (IntelBTPatcher, #131) may already route these functions with a
+            // short jump, and Lilu panics if a second plugin routes them then. BTLEAdvFixup already does that
+            // plugin's jobs, so leave all four hooks to it instead of panicking: the advertising patches in
+            // bluetoothd still apply, the HCI fixes don't (BTLEAdvHookRouted 2).
+            static const char *const usbTargets[] = {
+                "__ZN15IOUSBHostDevice13deviceRequestEP9IOServiceRN11StandardUSB13DeviceRequestEPvP18IOMemoryDescriptorRjP19IOUSBHostCompletionj",
+                "__ZN13IOUSBHostPipe2ioEP18IOMemoryDescriptorjP19IOUSBHostCompletionj",
+                "__ZN13IOUSBHostPipe28initWithDescriptorsAndOwnersEPKN11StandardUSB18EndpointDescriptorEPKNS0_23ConfigurationDescriptorEP22AppleUSBHostControllerP15IOUSBHostDeviceP18IOUSBHostInterfaceht",
+                "__ZN13IOUSBHostPipe28initWithDescriptorsAndOwnersEPKN11StandardUSB18EndpointDescriptorEPKNS0_37SuperSpeedEndpointCompanionDescriptorEP22AppleUSBHostControllerP15IOUSBHostDeviceP18IOUSBHostInterfaceht",
+            };
+            for (const char *target : usbTargets) {
+                const mach_vm_address_t at = patcher.solveSymbol(index, target, address, size);
+                patcher.clearError();   // one of the two pipe-creation symbols never exists
+                if (at && BTLEAdv::multiRouteWouldPanic(reinterpret_cast<const uint8_t *>(at))) {
+                    SYSLOG("btleadv", "USB hooks skipped: another plugin (IntelBTPatcher?) already routes %s; "
+                           "disable it when you use -btleadv", target);
+                    noteHook("BTLEAdvHookRouted", 2);
+                    noteHook("BTLEAdvPipeHooks", 0);
+                    return;
+                }
+            }
             KernelPatcher::RouteRequest route(
                 "__ZN15IOUSBHostDevice13deviceRequestEP9IOServiceRN11StandardUSB13DeviceRequestEPvP18IOMemoryDescriptorRjP19IOUSBHostCompletionj",
                 patched_device_request, orig_device_request);

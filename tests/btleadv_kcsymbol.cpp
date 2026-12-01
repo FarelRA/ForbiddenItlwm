@@ -181,6 +181,12 @@ int main(int argc, char **argv) {
         assert(routeByAddressWouldPanic(slottedHigh));
         assert(!routeByAddressWouldPanic(longJump));
         assert(!routeByAddressWouldPanic(otherFf));
+        // routeMultiple by name on top of another plugin (#131): only the short jump panics.
+        assert(!multiRouteWouldPanic(prologue));
+        assert(multiRouteWouldPanic(shortJump));
+        assert(!multiRouteWouldPanic(slotted));
+        assert(!multiRouteWouldPanic(longJump));
+        assert(!multiRouteWouldPanic(otherFf));
     }
     Layout L;
     uint64_t v = 1;

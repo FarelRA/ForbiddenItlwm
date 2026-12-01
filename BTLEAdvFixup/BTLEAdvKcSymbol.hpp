@@ -187,4 +187,12 @@ inline bool routeByAddressWouldPanic(const uint8_t *code) {
         return (uint32_t(code[2]) | uint32_t(code[3]) << 8 | uint32_t(code[4]) << 16 | uint32_t(code[5]) << 24) != 0;
     return false;
 }
+
+// Whether routeMultiple (by name, with the kext's info) would make Lilu panic on top of another plugin's route,
+// given the function's first byte. Lilu chains onto its long and slotted jumps (FF 25), but panics on a short one
+// (E9 rel32): "previous plugin had short jump type on a multiroute function". IntelBTPatcher leaves short jumps on
+// the IOUSBHost functions BTLEAdvFixup also routes (#131).
+inline bool multiRouteWouldPanic(const uint8_t *code) {
+    return code[0] == 0xe9;
+}
 }  // namespace BTLEAdv
