@@ -7081,6 +7081,16 @@ static bool awdlCoexPeerHandoffEnabled;
 static bool awdlPeerHandoffEnabled() { return awdlCoexPeerHandoffEnabled; }
 static ItlAWDL::PeerHandoff awdlCoexPeerHandoff;
 static uint32_t awdlCoexPeerHandoffRetired, awdlCoexPeerHandoffErrors;
+static uint32_t awdlCoexPeerHandoffLastSlot; // diagnostic: the slot the last handoff freed
+// Changes whenever a usable slot's station is added (each add bumps that slot's epoch): a handoff request is tied
+// to the slots as they were when it was heard.
+static uint32_t awdlPeerTableEpoch()
+{
+    uint32_t sum = 0;
+    for (unsigned i = 0; i < awdlPeerSlotsUsable && i < ItlAWDL::kMaxPeerSlots; ++i)
+        sum += awdlPeers[i].epoch;
+    return sum;
+}
 static unsigned awdlCoexRateStep;
 static uint32_t awdlCoexRateWindowOK, awdlCoexRateWindowFailed, awdlCoexRateUps, awdlCoexRateDowns;
 // Steps 4 and 5 are VHT 80 MHz, two streams, MCS 4 and 7, only while the listener is at 80 MHz.
@@ -7838,6 +7848,7 @@ static void awdlCoexPublish()
             root->setProperty("ITLAWDLCoexPeerHandoffPending", awdlCoexPeerHandoff.valid);
             root->setProperty("ITLAWDLCoexPeerHandoffRetired", awdlCoexPeerHandoffRetired, 32);
             root->setProperty("ITLAWDLCoexPeerHandoffErrors", awdlCoexPeerHandoffErrors, 32);
+            root->setProperty("ITLAWDLCoexPeerHandoffLastSlot", awdlCoexPeerHandoffLastSlot, 32);
             root->setProperty("ITLAWDLCoexRateStep", uint32_t(awdlCoexRateStep), 32);
             root->setProperty("ITLAWDLCoexRateUps", awdlCoexRateUps, 32);
             root->setProperty("ITLAWDLCoexRateDowns", awdlCoexRateDowns, 32);
@@ -11226,40 +11237,56 @@ awdlCoexBaHandle(struct iwx_softc *sc)
                                     awdlCoexBaFailedGen != gen; };
     const uint64_t now = awdlUptimeUS();
     // Peer handoff runs only in the task, after all existing listener guards.
-    // A current, parsed request cannot evict active or queued work.
+    // A current, parsed request cannot evict active or queued work. It waits only while every usable slot has a
+    // station; the slot whose peer has been quiet the longest gives way (ItlAWDL::idlestHandoffSlot; slot 0 only
+    // before beta.2). A station added anywhere since the request was heard (the table epoch) makes it stale: the
+    // newcomer asks again and finds the slots as they are now.
     if (awdlCoexPeerHandoff.valid) {
-        if (!awdlPeerHandoffEnabled() || !awdlPeer.added ||
-            !awdlCoexPeerHandoff.current(now, gen, tok, awdlPeer.epoch) ||
+        bool full = awdlPeerSlotsUsable > 0;
+        for (unsigned i = 0; i < awdlPeerSlotsUsable; ++i)
+            full = full && awdlPeers[i].added;
+        if (!awdlPeerHandoffEnabled() || !full ||
+            !awdlCoexPeerHandoff.current(now, gen, tok, awdlPeerTableEpoch()) ||
             !awdlCoexPeerKnown(awdlCoexPeerHandoff.request.peer, now)) {
             awdlCoexPeerHandoff.clear();
         } else {
-            const int queue = awdlPeer.txQueue;
-            const bool queued = itlAWDLTransmitQueued(getController()) ||
-                (awdlCoexQueue >= 0 && awdlCoexQueue < int(nitems(sc->txq)) && sc->txq[awdlCoexQueue].queued) ||
-                (queue >= 0 && queue < int(nitems(sc->txq)) && sc->txq[queue].queued);
-            const bool queueStateUnknown = awdlCoexQueue < 0 || awdlCoexQueue >= int(nitems(sc->txq)) ||
-                queue < -1 || queue >= int(nitems(sc->txq));
-            const bool controlBusy = queueStateUnknown || awdlPeer.answerLength || !awdlPeer.requests.empty() ||
-                awdlPeer.resumePending || awdlPeer.queueAllocPending || awdlPeer.delbaWaitTid >= 0;
-            if (awdlCoexPeerHandoff.canRetire(now, awdlPeer.lastUS, queued, controlBusy)) {
+            // The listener's own queues hold frames for any peer, so they protect every slot.
+            const bool listenerQueued = itlAWDLTransmitQueued(getController()) ||
+                (awdlCoexQueue >= 0 && awdlCoexQueue < int(nitems(sc->txq)) && sc->txq[awdlCoexQueue].queued);
+            const bool listenerUnknown = awdlCoexQueue < 0 || awdlCoexQueue >= int(nitems(sc->txq));
+            ItlAWDL::HandoffSlotView views[ItlAWDL::kMaxPeerSlots];
+            for (unsigned i = 0; i < awdlPeerSlotsUsable && i < ItlAWDL::kMaxPeerSlots; ++i) {
+                const ItlAWDL::PeerSlot &p = awdlPeers[i];
+                const int queue = p.txQueue;
+                views[i].added = p.added;
+                views[i].queued = listenerQueued || !awdlPeerHold[i].empty() ||
+                    (queue >= 0 && queue < int(nitems(sc->txq)) && sc->txq[queue].queued);
+                views[i].busy = listenerUnknown || queue < -1 || queue >= int(nitems(sc->txq)) || p.answerLength ||
+                    !p.requests.empty() || p.resumePending || p.queueAllocPending || p.delbaWaitTid >= 0;
+                views[i].lastUS = p.lastUS;
+            }
+            const int victim = ItlAWDL::idlestHandoffSlot(awdlCoexPeerHandoff, views, awdlPeerSlotsUsable, now);
+            if (victim >= 0) {
+                ItlAWDL::PeerSlot &old = awdlPeers[victim];
                 const ItlAWDL::AddbaRequest challenger = awdlCoexPeerHandoff.request;
                 const uint64_t seen = awdlCoexPeerHandoff.seenUS;
-                const uint32_t ownerEpoch = awdlPeer.epoch;
+                const uint32_t ownerEpoch = old.epoch;
                 awdlCoexPeerHandoff.clear();
-                const int error = awdlCoexBaRemovePeer(sc, awdlPeer);
+                const int error = awdlCoexBaRemovePeer(sc, old);
                 const uint64_t after = awdlUptimeUS();
-                if (error || !stillOurs() || !awdlPeerHandoffEnabled() || awdlPeer.added || awdlPeer.epoch != ownerEpoch ||
+                if (error || !stillOurs() || !awdlPeerHandoffEnabled() || old.added || old.epoch != ownerEpoch ||
                     after < seen || after - seen > ItlAWDL::PeerHandoff::requestLifetimeUS) {
                     ++awdlCoexPeerHandoffErrors;
                     return;
                 }
                 // REMOVE_STA may wait: never install state in a new listener/generation.
                 if (!awdlCoexPeerKnown(challenger.peer, awdlUptimeUS()) ||
-                    !awdlPeer.requests.note(challenger)) {
+                    !old.requests.note(challenger)) {
                     ++awdlCoexPeerHandoffErrors;
                     return;
                 }
                 ++awdlCoexPeerHandoffRetired;
+                awdlCoexPeerHandoffLastSlot = uint32_t(victim);
                 return; // Normal BA task creates the next station on its next pass.
             }
         }
@@ -12420,7 +12447,7 @@ iwx_rx_frame(struct iwx_softc *sc, mbuf_t m, int chanidx,
                                     ++awdlPeerSlotFull;
                                 if (awdlPeerHandoffEnabled())
                                     (void)awdlCoexPeerHandoff.note(request, awdlUptimeUS(), sc->sc_generation,
-                                                                 awdlCoexToken, awdlPeer.epoch);
+                                                                 awdlCoexToken, awdlPeerTableEpoch());
                             } else if (!slot->requests.note(request)) {
                                 ++awdlCoexBaOtherPeer;
                             } else if (slot->answerLength && slot->answerTid == request.tid &&
