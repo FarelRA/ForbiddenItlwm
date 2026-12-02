@@ -9,6 +9,7 @@
 #include "ItlCountedCopy.hpp"
 #include "AirportItlwmV2.hpp"
 #include <AWDLElection.hpp>
+#include <ItlInfraReport.hpp>
 
 // Build marker shown as ItlwmAWDLInterfaceBuild; tools/build.py sets it per macOS target.
 #ifndef ITL_FORBIDDEN_BUILD
@@ -208,6 +209,38 @@ static uint64_t itlInfraSumPkIn, itlInfraSumByIn, itlInfraSumPkOut, itlInfraSumB
 // multicast; bytes are scaled by the unicast share of packets.
 static uint64_t itlInfraLastMcIn, itlInfraLastMcOut, itlInfraSumMcIn, itlInfraSumMcOut;
 static uint32_t itlInfraTicks, itlInfraStatFails;
+// Unicast TX per access category (ItlInfraReport.hpp, D2), counted as packets are queued for the card (on the
+// command gate) and read by reportInfraTraffic (on the watchdog's work loop).
+static uint64_t itlInfraTxPk[4], itlInfraTxBy[4];
+static uint64_t itlInfraLastTxPk[4], itlInfraLastTxBy[4], itlInfraSumTxPk[4];
+static uint64_t itlInfraPublishedUS;
+static uint32_t itlInfraFeedsAw, itlInfraFeedsWatchdog;
+// Read before the packet is queued (the queue may free it); counted once it was. ac 4 = not counted.
+struct ItlInfraTx {
+    unsigned ac = 4;
+    uint64_t bytes = 0;
+};
+static ItlInfraTx itlInfraTxOf(mbuf_t m)
+{
+    ItlInfraTx tx;
+    uint8_t dst = 1;
+    if (!m || mbuf_copydata(m, 0, 1, &dst) != 0 || (dst & 1))   // group frames stay out, as before
+        return tx;
+    tx.ac = ItlInfra::acForTrafficClass(unsigned(mbuf_get_traffic_class(m)));
+    tx.bytes = uint64_t(mbuf_pkthdr_len(m));
+    return tx;
+}
+static void itlInfraCountTx(const ItlInfraTx &tx)
+{
+    if (tx.ac >= 4)
+        return;
+    __atomic_fetch_add(&itlInfraTxPk[tx.ac], 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&itlInfraTxBy[tx.ac], tx.bytes, __ATOMIC_RELAXED);
+}
+// D5: the AWDL sync role (event 46) and how net80211's roams ended (event 80), ItlInfraReport.hpp.
+extern volatile uint32_t itlAWDLAwStartFollowing;
+static ItlInfra::SyncRole itlSyncRole;
+static ItlInfra::Roam itlRoam;
 // -itlawstart, ItlIwx.cpp builds the payload: a timer on the watchdog's work loop posts
 // APPLE80211_M_AWDL_AVAILABILITY_WINDOW_START on the AWDL interface at each extended AW of the follower's clock.
 extern bool itlAWDLAwStart(uint8_t *out36, uint64_t *nextInUS);
@@ -2470,11 +2503,24 @@ static void itlAwStartFire(OSObject *owner, IOTimerEventSource *sender)
         static_cast<ItlAWDLInterface *>(self->fAWDLInterface)->postMessage(APPLE80211_M_AWDL_AVAILABILITY_WINDOW_END, end,
                                                                           sizeof(end), false);
     if (self->fAWDLInterface && itlAWDLAwStart(ev, &next)) {
-        static_cast<ItlAWDLInterface *>(self->fAWDLInterface)->postMessage(APPLE80211_M_AWDL_AVAILABILITY_WINDOW_START, ev,
-                                                                          sizeof(ev), false);
+        // D3: IO80211 samples the station's traffic from its AW-start handling (monitorInfraTraffic), so the
+        // counts go in right before each AW start and every sample sees its own interval. A 1 s feed against
+        // IO80211's ~1.049 s sample counted one interval twice about every 21 samples.
+        ++itlInfraFeedsAw;
+        self->reportInfraTraffic();
+        auto awdl = static_cast<ItlAWDLInterface *>(self->fAWDLInterface);
+        awdl->postMessage(APPLE80211_M_AWDL_AVAILABILITY_WINDOW_START, ev, sizeof(ev), false);
         ++itlAwStartPosted;
+        // D5: event 46 when the role changes, as the chip's master and slave events do.
+        if (const uint32_t role = itlSyncRole.update(true, itlAWDLAwStartFollowing != 0)) {
+            uint8_t payload[16] = {};
+            memcpy(payload, &role, sizeof(role));
+            awdl->postMessage(46 /* sync role */, payload, sizeof(payload), false);
+        }
     } else {
         ++itlAwStartIdle;
+        if (!itlAWDLSyncOn)
+            itlSyncRole.update(false, false);
     }
     if (next < 2000)
         next = 2000;
@@ -2506,37 +2552,89 @@ void AirportItlwm::reportInfraTraffic()
     const int allIn = delta(st.packets_in, itlInfraLastPkIn), allByIn = delta(st.bytes_in, itlInfraLastByIn);
     const int allOut = delta(st.packets_out, itlInfraLastPkOut), allByOut = delta(st.bytes_out, itlInfraLastByOut);
     const int mcIn = delta(st.multicasts_in, itlInfraLastMcIn), mcOut = delta(st.multicasts_out, itlInfraLastMcOut);
+    uint64_t txPk[4], txBy[4];
+    int acPk[4], acBy[4];
+    for (unsigned ac = 0; ac < 4; ++ac) {
+        txPk[ac] = __atomic_load_n(&itlInfraTxPk[ac], __ATOMIC_RELAXED);
+        txBy[ac] = __atomic_load_n(&itlInfraTxBy[ac], __ATOMIC_RELAXED);
+        acPk[ac] = delta(txPk[ac], itlInfraLastTxPk[ac]);
+        acBy[ac] = delta(txBy[ac], itlInfraLastTxBy[ac]);
+    }
     if (!itlInfraStatsPrimed) {   // the first read only sets the baseline
         itlInfraStatsPrimed = true;
         return;
     }
     // unicast packets, and bytes in proportion (64-bit, no overflow for int inputs).
-    const int pkIn = allIn > mcIn ? allIn - mcIn : 0, pkOut = allOut > mcOut ? allOut - mcOut : 0;
+    const int pkIn = allIn > mcIn ? allIn - mcIn : 0;
     const int byIn = allIn > 0 ? int((int64_t)allByIn * pkIn / allIn) : 0;
-    const int byOut = allOut > 0 ? int((int64_t)allByOut * pkOut / allOut) : 0;
+    (void)allOut;
+    (void)allByOut;
+    // TX: the unicast packets queued since the last feed, each under its traffic class's access category.
+    int pkOut = 0, byOut = 0;
+    for (unsigned ac = 0; ac < 4; ++ac) {
+        pkOut += acPk[ac];
+        byOut += acBy[ac];
+    }
     itlInfraSumMcIn += mcIn;
     itlInfraSumMcOut += mcOut;
     auto netif = static_cast<IO80211SkywalkInterface *>(fNetIf);
     if (fHalService->get80211Controller()->ic_state == IEEE80211_S_RUN) {
         if (pkIn > 0)
             itlRecordInputPacket(netif, pkIn, byIn);
-        if (pkOut > 0)
-            itlRecordOutputPacket(netif, 0 /* APPLE80211_WME_AC_BE */, pkOut, byOut);
+        for (int ac = 0; ac < 4; ++ac) {
+            if (acPk[ac] > 0)
+                itlRecordOutputPacket(netif, ac, acPk[ac], acBy[ac]);
+            itlInfraSumTxPk[ac] += acPk[ac];
+        }
         itlInfraSumPkIn += pkIn;
         itlInfraSumByIn += byIn;
         itlInfraSumPkOut += pkOut;
         itlInfraSumByOut += byOut;
     }
-    if (++itlInfraTicks % 5 == 0) {
-        char s[220];
-        snprintf(s, sizeof(s), "ticks %u fails %u; reported (unicast) in %llu pkts %llu bytes, out %llu pkts %llu bytes; "
-                 "left out multicast/broadcast in %llu out %llu",
-                 itlInfraTicks, itlInfraStatFails, (unsigned long long)itlInfraSumPkIn,
-                 (unsigned long long)itlInfraSumByIn, (unsigned long long)itlInfraSumPkOut,
-                 (unsigned long long)itlInfraSumByOut, (unsigned long long)itlInfraSumMcIn,
-                 (unsigned long long)itlInfraSumMcOut);
+    ++itlInfraTicks;
+    uint64_t nowUS, uptime;
+    clock_get_uptime(&uptime);
+    absolutetime_to_nanoseconds(uptime, &nowUS);
+    nowUS /= 1000;
+    if (nowUS - itlInfraPublishedUS >= 5000000) {   // every 5 s, however often it's fed
+        itlInfraPublishedUS = nowUS;
+        char s[320];
+        snprintf(s, sizeof(s), "feeds %u (at AW start %u, watchdog %u) fails %u; reported (unicast) in %llu pkts %llu bytes, "
+                 "out %llu pkts %llu bytes (BE %llu BK %llu VI %llu VO %llu); left out multicast/broadcast in %llu out %llu",
+                 itlInfraTicks, itlInfraFeedsAw, itlInfraFeedsWatchdog, itlInfraStatFails,
+                 (unsigned long long)itlInfraSumPkIn, (unsigned long long)itlInfraSumByIn,
+                 (unsigned long long)itlInfraSumPkOut, (unsigned long long)itlInfraSumByOut,
+                 (unsigned long long)itlInfraSumTxPk[0], (unsigned long long)itlInfraSumTxPk[1],
+                 (unsigned long long)itlInfraSumTxPk[2], (unsigned long long)itlInfraSumTxPk[3],
+                 (unsigned long long)itlInfraSumMcIn, (unsigned long long)itlInfraSumMcOut);
         setProperty("ITLInfraStats", s);
     }
+}
+
+// D5: event 80 on the AWDL interface when one of net80211's roams ends (ItlInfraReport.hpp). From the 1 s
+// watchdog, so up to a second after the chip would.
+void AirportItlwm::reportRoam()
+{
+    if (!fHalService)
+        return;
+    struct ieee80211com *ic = fHalService->get80211Controller();
+    struct ieee80211_node *ni = ic->ic_bss;
+    const bool running = ic->ic_state == IEEE80211_S_RUN && ni && ni->ni_port_valid;
+    const bool searching = ic->ic_state <= IEEE80211_S_SCAN;
+    uint64_t uptime, ns;
+    clock_get_uptime(&uptime);
+    absolutetime_to_nanoseconds(uptime, &ns);
+    uint32_t status = 0;
+    if (!itlRoam.update(ic->ic_roam_starts, ic->ic_roam_target, running, ni ? ni->ni_bssid : nullptr, searching,
+                        ns / 1000, &status))
+        return;
+    if (fAWDLInterface)
+        static_cast<ItlAWDLInterface *>(fAWDLInterface)->postMessage(80 /* roam complete */, &status, sizeof(status),
+                                                                     false);
+    char text[128];
+    snprintf(text, sizeof(text), "roams %u: completed %u, failed %u, timed out %u; last status 0x%x; sync role posts %u",
+             itlRoam.seen, itlRoam.ok, itlRoam.failed, itlRoam.timedOut, status, itlSyncRole.posts);
+    setProperty("ITLRoamEvents", text);
 }
 
 // ItlwmRxErrors: why received frames were dropped, so a report of en0 input errors (netstat -i)
@@ -2576,7 +2674,15 @@ void AirportItlwm::watchdogAction(IOTimerEventSource *timer)
         return;
     struct _ifnet *ifp = &fHalService->get80211Controller()->ic_ac.ac_if;
     (*ifp->if_watchdog)(ifp);
-    reportInfraTraffic();   // -itlinfrastats only
+    // -itlinfrastats only. While AW starts are posted they feed it (D3); this covers AWDL being off, when
+    // IO80211 doesn't sample anyway, and keeps the baseline current.
+    static uint32_t awStartsSeen;
+    if (!itlAwStartTimer || itlAwStartPosted == awStartsSeen) {
+        ++itlInfraFeedsWatchdog;
+        reportInfraTraffic();
+    }
+    awStartsSeen = itlAwStartPosted;
+    reportRoam();
     itlReportAWDLData(this);   // -itlawdlstats only (also from the AW-start timer)
 #if defined(ITL_AWDL_NATIVE)
     if (fAWDLInterface)
@@ -2594,8 +2700,9 @@ void AirportItlwm::watchdogAction(IOTimerEventSource *timer)
         }
     }
     if (itlAwStartTimer && ++itlAwStartWatch % 5 == 0) {
-        char aw[96];
-        snprintf(aw, sizeof(aw), "posted %u idle %u", itlAwStartPosted, itlAwStartIdle);
+        char aw[128];
+        snprintf(aw, sizeof(aw), "posted %u idle %u; sync role posts %u (now %u: 1 master, 2 slave)", itlAwStartPosted,
+                 itlAwStartIdle, itlSyncRole.posts, itlSyncRole.posted);
         setProperty("ITLAWDLAwStartPosts", aw);
     }
     if (itlAwdlStatsState == 2 && itlAwStartWatch % 5 == 0) {
@@ -3434,9 +3541,13 @@ UInt32 AirportItlwm::enqueuePacket(mbuf_t m)
     auto ic = fHalService->get80211Controller();
     auto ifp = &ic->ic_ac.ac_if;
     if (ic->ic_state == IEEE80211_S_RUN && ifp->if_snd.queue &&
-        m && mbuf_type(m) != MBUF_TYPE_FREE && (mbuf_flags(m) & MBUF_PKTHDR) &&
-        ifp->if_snd.queue->lockEnqueue(m))
-        return kIOReturnOutputSuccess;
+        m && mbuf_type(m) != MBUF_TYPE_FREE && (mbuf_flags(m) & MBUF_PKTHDR)) {
+        const ItlInfraTx tx = itlInfraTxOf(m);
+        if (ifp->if_snd.queue->lockEnqueue(m)) {
+            itlInfraCountTx(tx);
+            return kIOReturnOutputSuccess;
+        }
+    }
     if (ifp->netStat)
         ++ifp->netStat->outputErrors;
     if (m && mbuf_type(m) != MBUF_TYPE_FREE)
@@ -3474,9 +3585,12 @@ UInt32 AirportItlwm::outputPacket(mbuf_t m, void *param)
         freePacket(m);
         return kIOReturnOutputDropped;
     }
+    const ItlInfraTx tx = itlInfraTxOf(m);
     if (!ifp->if_snd.queue->lockEnqueue(m)) {
         freePacket(m);
         ret = kIOReturnOutputDropped;
+    } else {
+        itlInfraCountTx(tx);
     }
     (*ifp->if_start)(ifp);
     return ret;

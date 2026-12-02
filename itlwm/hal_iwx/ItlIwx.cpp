@@ -9051,6 +9051,9 @@ bool itlAWDLExecPlan(uint8_t *out)
 // apple80211_channel of the slot as macOS's own sequence has it (sanityCheckAWStart compares channel and the band
 // bits 0x2018 with its sequence entry). +0x02..+0x07 zero (not read on this path).
 // false = nothing to post now (not running, macOS has AWDL off, or this extended AW was posted already).
+// itlAWDLAwStartFollowing: 1 when the last AW start synced to a peer, 0 when the driver was its own master
+// (AirportItlwmV2.cpp posts the role as event 46).
+volatile uint32_t itlAWDLAwStartFollowing;
 bool itlAWDLAwStart(uint8_t *out, uint64_t *nextInUS)
 {
     if (nextInUS)
@@ -9080,6 +9083,7 @@ bool itlAWDLAwStart(uint8_t *out, uint64_t *nextInUS)
     out[0] = uint8_t(seq);
     out[1] = uint8_t(seq >> 8);
     const bool following = awdlSchedClock && awdlSchedElectionNow.following;
+    itlAWDLAwStartFollowing = following ? 1 : 0;
     memcpy(out + 0x08, following ? awdlSchedElectionNow.sync : awdlCoexAddr, 6);     // Master
     memcpy(out + 0x0e, following ? awdlSchedElectionNow.master : awdlCoexAddr, 6);   // TopMaster
     const uint32_t ts = uint32_t(start);

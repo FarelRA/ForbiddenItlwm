@@ -191,6 +191,7 @@ public:
     uint32_t rxErrorsLastSum = 0;
     bool rxErrorsPublished = false;
     void reportInfraTraffic();   // (-itlinfrastats), non-virtual
+    void reportRoam();   // D5 event 80, non-virtual
     
     virtual SInt32 enableFeature(IO80211FeatureCode, void*) override;
     virtual bool isCommandProhibited(int command) override {
