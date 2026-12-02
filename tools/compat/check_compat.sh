@@ -371,10 +371,25 @@ NEARBY=$(printf '%s\n' "$SP" | awk '/Other Local Wi-Fi Networks:/ { on=1; next }
 NO_149=" AF AI AN AW AZ BL BT BY DZ EG ET FO GE GF GI GL GP IM IR JP KH LS MA MF MQ MR MW PF PM RE SA SM SR TD TN TR UZ VA VC WF WS YE YT ZW "
 NARROW_149=" CF KE GU KP SV "
 CC_OVERRIDE=$(sysctl -n kern.bootargs 2>/dev/null | tr ' ' '\n' | sed -n 's/^itlwm_cc=//p' | head -1)
+CC_OVERRIDE_STATUS=$(ioreg -l -w0 -d 1 2>/dev/null | sed -n 's/.*"ItlwmCountryOverride" = "\([^"]*\)".*/\1/p' | head -1)
+CC_OVERRIDE_ACCEPTED=""
+CC_OVERRIDE_ACTIVE=""
+if [ -n "$CC_OVERRIDE_STATUS" ]; then
+    CC_OVERRIDE_ACCEPTED=$(printf '%s\n' "$CC_OVERRIDE_STATUS" | sed -n 's/.*accepted \([0-9]*\).*/\1/p')
+    CC_OVERRIDE_ACTIVE=$(printf '%s\n' "$CC_OVERRIDE_STATUS" | sed -n 's/.*active \([^ ]*\).*/\1/p')
+fi
 
 if [ -n "$CC_OVERRIDE" ]; then
-    warn "Boot argument itlwm_cc=$CC_OVERRIDE is set. It only changes the code macOS shows; the firmware's channel map"
-    warn "is unchanged, and this project doesn't use overrides. Remove it so the check reads the firmware's own code."
+    if [ "$CC_OVERRIDE_ACCEPTED" = "1" ]; then
+        pass "Boot argument itlwm_cc=$CC_OVERRIDE is set and accepted by the firmware (active: ${CC_OVERRIDE_ACTIVE:-$CC_OVERRIDE}, source 9)."
+    elif [ -n "$CC_OVERRIDE_STATUS" ]; then
+        warn "Boot argument itlwm_cc=$CC_OVERRIDE is set, but the firmware refused it ($CC_OVERRIDE_STATUS)."
+        warn "Falling back to the firmware's own country detection."
+    else
+        warn "Boot argument itlwm_cc=$CC_OVERRIDE is set, but no firmware override was reported (older build or card without LAR)."
+    fi
+    warn "Regulatory notice: only set itlwm_cc to the country you are physically in. Using another country's code"
+    warn "can unlock Wi-Fi channels or transmit power levels that are not legally permitted where you are."
 fi
 if [ -z "$SP" ]; then
     warn "macOS returned no Wi-Fi details (is Wi-Fi on?)."
@@ -451,8 +466,9 @@ info "Channels 149 and 44 also depend on the country's radio laws. Even after it
 info "decides, and in some countries (Japan and Turkey, for example) Wi-Fi isn't allowed on 149 to 161 at all."
 case "${CH149_STATE:-}" in
     no-country)
-        info "What helps: be near networks that advertise their country (most home and office routers do)."
-        info "In the project's tests an iPhone's Personal Hotspot, switched on nearby (not joined), also taught the firmware.";;
+        info "What helps: be near networks that advertise their country (most home and office routers do), or set"
+        info "itlwm_cc=<your country> in boot-args. In the project's tests an iPhone's Personal Hotspot, switched on"
+        info "nearby (not joined), also taught the firmware.";;
 esac
 
 # ---------------------------------------------------------------- AirDrop runtime
@@ -461,12 +477,14 @@ if [ -n "$MARKER" ]; then
     REG=$(ioreg -l -w0 2>/dev/null | grep -oE '"ITLAWDLCoex(Channel|OwnWidth|CountryLearned|CountryNotices|CountryAnswers|CountryFailures|RefusedReason|MultiState|Added|Gate|AssumeZero|Peer5GHz)" = [^,}]*' | sort -u)
     get() { printf '%s\n' "$REG" | sed -n "s/^\"ITLAWDLCoex$1\" = //p" | head -1 | tr -d '"'; }
     CH=$(get Channel); W=$(get OwnWidth); CL=$(get CountryLearned); ADDED=$(get Added); P5=$(get Peer5GHz)
+    COUNTRY_NOTE="country learned: ${CL:-?}"
+    [ "$CC_OVERRIDE_ACCEPTED" = "1" ] && COUNTRY_NOTE="country override: ${CC_OVERRIDE_ACTIVE:-$CC_OVERRIDE}"
     if [ -z "$ADDED" ]; then
         warn "No listener status yet. Join a Wi-Fi network and wait a minute, then run this again."
     elif { [ "$CH" = "149" ] || [ "$CH" = "44" ]; } && [ "$W" = "80" ]; then
-        pass "Listener on channel $CH at 80 MHz (country learned: ${CL:-?}). This is the fast mode."
+        pass "Listener on channel $CH at 80 MHz ($COUNTRY_NOTE). This is the fast mode."
     elif [ "$CH" = "149" ] || [ "$CH" = "44" ]; then
-        info "Listener on channel $CH at ${W:-?} MHz (country learned: ${CL:-?})."
+        info "Listener on channel $CH at ${W:-?} MHz ($COUNTRY_NOTE)."
     elif [ "$CH" = "6" ]; then
         warn "Listener on channel 6 at 20 MHz. The firmware hasn't opened channel 149 or 44 yet, usually because no"
         warn "nearby network has told it the country. AirDrop is very slow or fails on channel 6."
@@ -479,7 +497,9 @@ if [ -n "$MARKER" ]; then
             1) info "Your iPhone's latest schedule names neither 149 nor 44.";;
         esac
         NOTICES=$(get CountryNotices); ANSWERS=$(get CountryAnswers)
-        if [ "$CL" = "Yes" ] && [ "$CH" != "149" ] && [ "$CH" != "44" ]; then
+        if [ "$CC_OVERRIDE_ACCEPTED" = "1" ]; then
+            pass "The firmware country is locked to ${CC_OVERRIDE_ACTIVE:-$CC_OVERRIDE} via itlwm_cc=$CC_OVERRIDE."
+        elif [ "$CL" = "Yes" ] && [ "$CH" != "149" ] && [ "$CH" != "44" ]; then
             warn "The firmware learned a country this boot but still keeps the listener off channels 149 and 44. Its"
             warn "rules for this country don't allow AirDrop there, and the driver accepts that."
         elif [ "$CL" = "Yes" ]; then

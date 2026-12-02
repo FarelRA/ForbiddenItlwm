@@ -34,11 +34,16 @@ int main(){
     // Out of range handles and short commands do nothing.
     onCommand(s,ra,9,true);params(c,40,1);a=onCommand(s,c,28,true);assert(!a.sendSetAddress);
     a=onCommand(s,c,5,true);assert(!a.sendSetAddress);a=onCommand(s,nullptr,0,true);assert(!a.sendSetAddress);
-    // Event mask gets bit 12 once when extended scanning is in use.
+    // Event mask gets bit 12 once when extended scanning is in use, and bit 9
+    // (LE Enhanced Connection Complete, subevent 0x0A) when -btleadvirklist is active.
     uint8_t em[11]={1,0x20,8,0x1f,0,0,0,0,0,0,0};
     a=onCommand(s,em,11,true);assert(a.sendEventMask&&a.outputLength==11&&a.output[4]==0x10&&a.output[3]==0x1f);
     a=onCommand(s,em,11,false);assert(!a.sendEventMask);
+    a=onCommand(s,em,11,true,true);assert(a.sendEventMask&&a.outputLength==11&&a.output[4]==0x12&&a.output[3]==0x1f);
+    a=onCommand(s,em,11,false,true);assert(a.sendEventMask&&a.outputLength==11&&a.output[4]==0x02&&a.output[3]==0x1f);
     em[4]=0x10;a=onCommand(s,em,11,true);assert(!a.sendEventMask);
+    a=onCommand(s,em,11,true,true);assert(a.sendEventMask&&a.output[4]==0x12);
+    em[4]=0x12;a=onCommand(s,em,11,true,true);assert(!a.sendEventMask);
     // The legacy scan workaround runs once per reset, and doesn't touch the advertising address.
     State l{};uint8_t sp[10]={0x0b,0x20,7};
     assert(wantsLegacyScanAddress(l,sp,10));assert(!wantsLegacyScanAddress(l,sp,10));assert(!l.haveAddress);
