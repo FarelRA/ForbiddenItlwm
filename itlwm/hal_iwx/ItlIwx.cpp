@@ -7472,6 +7472,136 @@ static bool awdlCoexSameChannelProbeWanted(struct iwx_softc *sc, uint64_t now)
 // (not frames released later from a reorder buffer).
 static bool awdlRxMacMaskValid;
 static uint8_t awdlRxMacMask;
+
+// With promiscuous receive (or a filter state the firmware may hold), a frame is the listener's if the firmware's
+// MAC mask names the listener and not the station, or if it came in on the listener's channel while the station is
+// on another. Such frames go no further than the AWDL hand-off. A present but zero mask names no context (iface132:
+// always 0), so it doesn't count as evidence.
+static bool awdlCoexListenerFrame(struct ieee80211com *ic, bool chanValid, unsigned chan, bool maskValid,
+                                  uint8_t mask)
+{
+    if (!awdlCoexProbe || !(awdlCoexPromiscLive || awdlCoexPromiscUncertain))
+        return false;
+    struct iwx_node *stationNode = (struct iwx_node *)ic->ic_bss;
+    const unsigned stationChannel = stationNode && stationNode->in_phyctxt && stationNode->in_phyctxt->channel ?
+        unsigned(ieee80211_chan2ieee(ic, stationNode->in_phyctxt->channel)) : 0;
+    const bool maskListenerOnly = maskValid && (mask & (1U << kAwdlCoexMacId)) && !(mask & 1U);
+    const bool channelListener = chanValid && stationChannel && chan == awdlCoexChannel &&
+        stationChannel != awdlCoexChannel;
+    return maskListenerOnly || channelListener;
+}
+// Frames the listener heard that never reach the AWDL hand-off, dropped in iwx_rx_mpdu_mq before they're counted
+// as receive errors (ITLAWDLCoexPromiscEarly): other stations' encrypted frames (AWDL frames are never encrypted
+// at the 802.11 layer) and control frames too short for an 802.11 header. A real Mac's en0 doesn't count other
+// stations' traffic as input errors.
+static uint32_t awdlCoexPromiscEarlyProtected, awdlCoexPromiscEarlyShort;
+
+// -itlrxdiag, off by default (opt-in only): which received frames fail hardware decryption (firmware not CCM,
+// decrypt/MIC failed) or are too short to hold an 802.11 header, counted by the descriptor's MAC context mask,
+// channel, modulation, frame type, From/To DS and address class. Published as ITLRxErrDiag with ItlwmRxErrors.
+// Counts only; the frames are dropped as before.
+static bool itlRxDiag;
+struct ItlRxDiag {
+    // [kind]: 0 firmware not CCM, 1 decrypt/MIC failed, 2 too short
+    uint32_t total[3];
+    uint32_t mac[3][5];     // station only, listener only, both, none, mask not reported
+    uint32_t chan[3][3];    // station's channel, listener's channel, other
+    uint32_t mod[3][8];     // CCK, OFDM, HT, VHT, HE, EHT, 6, 7
+    uint32_t type[3][4];    // management, control, data, extension
+    uint32_t ds[3][4];      // data frames: none, To DS, From DS, both
+    uint32_t a1[3][4];      // ours, group, other, unreadable
+    uint32_t a2[3][5];      // router, AWDL (BSSID 00:25:00:ff:94:73), other, unreadable, router's BSSID from another sender
+    uint32_t ctl[16];       // too short control frames by subtype
+};
+static ItlRxDiag itlRxDiagCounts;
+
+static void itlRxDiagNote(unsigned kind, struct ieee80211com *ic, const uint8_t *f, uint32_t len,
+                          bool maskValid, uint8_t mask, uint8_t chan, uint32_t rate)
+{
+    if (!itlRxDiag || kind > 2)
+        return;
+    ItlRxDiag &d = itlRxDiagCounts;
+    ++d.total[kind];
+    const bool sta = mask & 1U, lis = mask & (1U << kAwdlCoexMacId);
+    ++d.mac[kind][!maskValid ? 4 : sta && lis ? 2 : sta ? 0 : lis ? 1 : 3];
+    struct ieee80211_node *bss = ic->ic_bss;
+    const unsigned staChan = bss && bss->ni_chan ? ieee80211_chan2ieee(ic, bss->ni_chan) : 0;
+    const unsigned lisChan = awdlCoexOwnChan ? ieee80211_chan2ieee(ic, awdlCoexOwnChan) : 0;
+    ++d.chan[kind][staChan && chan == staChan ? 0 : lisChan && chan == lisChan ? 1 : 2];
+    ++d.mod[kind][(rate & IWX_RATE_MCS_MOD_TYPE_MSK) >> IWX_RATE_MCS_MOD_TYPE_POS];
+    if (len < 2) {
+        ++d.a1[kind][3];
+        ++d.a2[kind][3];
+        return;
+    }
+    const unsigned type = (f[0] >> 2) & 3;
+    ++d.type[kind][type];
+    if (type == 2)
+        ++d.ds[kind][f[1] & 3];
+    if (kind == 2 && type == 1)
+        ++d.ctl[(f[0] >> 4) & 0xf];
+    if (len < 10) {
+        ++d.a1[kind][3];
+        ++d.a2[kind][3];
+        return;
+    }
+    ++d.a1[kind][IEEE80211_ADDR_EQ(f + 4, ic->ic_myaddr) ? 0 : (f[4] & 1) ? 1 : 2];
+    if (len < 16) {
+        ++d.a2[kind][3];
+        return;
+    }
+    static const uint8_t awdlBssid[6] = {0x00, 0x25, 0x00, 0xff, 0x94, 0x73};
+    if (bss && IEEE80211_ADDR_EQ(f + 10, bss->ni_macaddr))
+        ++d.a2[kind][0];
+    else if (len >= 22 && !memcmp(f + 16, awdlBssid, 6))
+        ++d.a2[kind][1];
+    else if (bss && len >= 22 && IEEE80211_ADDR_EQ(f + 16, bss->ni_bssid))
+        ++d.a2[kind][4];
+    else
+        ++d.a2[kind][2];
+}
+
+// ITLRxErrDiag text, or false when -itlrxdiag is off.
+bool itlRxDiagText(char *out, size_t size)
+{
+    if (!itlRxDiag || !out || !size)
+        return false;
+    const ItlRxDiag &d = itlRxDiagCounts;
+    static const char *const names[3] = {"not CCM", "MIC", "short"};
+    size_t n = 0;
+    for (unsigned k = 0; k < 3 && n < size; ++k) {
+        int w = snprintf(out + n, size - n,
+            "%s%s %u: mac sta %u lis %u both %u none %u ? %u; chan sta %u lis %u other %u; "
+            "mod cck %u ofdm %u ht %u vht %u he %u eht %u; type mgmt %u ctl %u data %u ext %u; "
+            "ds none %u to %u from %u wds %u; a1 ours %u group %u other %u ? %u; "
+            "a2 router %u awdl %u other %u ? %u routerbssid %u",
+            k ? " | " : "", names[k], d.total[k],
+            d.mac[k][0], d.mac[k][1], d.mac[k][2], d.mac[k][3], d.mac[k][4],
+            d.chan[k][0], d.chan[k][1], d.chan[k][2],
+            d.mod[k][0], d.mod[k][1], d.mod[k][2], d.mod[k][3], d.mod[k][4], d.mod[k][5],
+            d.type[k][0], d.type[k][1], d.type[k][2], d.type[k][3],
+            d.ds[k][0], d.ds[k][1], d.ds[k][2], d.ds[k][3],
+            d.a1[k][0], d.a1[k][1], d.a1[k][2], d.a1[k][3],
+            d.a2[k][0], d.a2[k][1], d.a2[k][2], d.a2[k][3], d.a2[k][4]);
+        if (w < 0)
+            break;
+        n += (size_t)w;
+    }
+    if (n < size) {
+        int w = snprintf(out + n, size - n, " | short ctl subtypes:");
+        if (w > 0)
+            n += (size_t)w;
+        for (unsigned i = 0; i < 16 && n < size; ++i) {
+            if (!d.ctl[i])
+                continue;
+            w = snprintf(out + n, size - n, " %u=%u", i, d.ctl[i]);
+            if (w < 0)
+                break;
+            n += (size_t)w;
+        }
+    }
+    return true;
+}
 static void awdlCoexPeerHeard(const uint8_t *addr, uint64_t nowUS)
 {
     AwdlCoexPeer *slot = nullptr, *victim = nullptr;
@@ -8055,6 +8185,12 @@ static void awdlCoexPublish()
             root->setProperty("ITLAWDLCoexGroupFailed", awdlCoexGroupFailed, 32);
             root->setProperty("ITLAWDLCoexPromiscLive", awdlCoexPromiscLive);
             root->setProperty("ITLAWDLCoexPromiscDropped", awdlCoexPromiscDropped, 32);
+            {
+                char early[96];
+                snprintf(early, sizeof(early), "encrypted %u, too short %u", awdlCoexPromiscEarlyProtected,
+                         awdlCoexPromiscEarlyShort);
+                root->setProperty("ITLAWDLCoexPromiscEarly", early);
+            }
             root->setProperty("ITLAWDLScanFramesPassed", awdlScanFramesPassed, 32);
             root->setProperty("ITLAWDLCoexPromiscUncertain", awdlCoexPromiscUncertain);
             root->setProperty("ITLAWDLCoexPromiscAmbiguous", awdlCoexPromiscAmbiguous, 32);
@@ -12752,19 +12888,11 @@ iwx_rx_frame(struct iwx_softc *sc, mbuf_t m, int chanidx,
     // MAC mask names the listener and not the station, or if it came in on the listener's channel while the
     // station is on another. A frame with neither usable is counted and left to the station.
     if (!scanResult && awdlCoexProbe && (awdlCoexPromiscLive || awdlCoexPromiscUncertain)) {
-        struct iwx_node *stationNode = (struct iwx_node *)ic->ic_bss;
-        const unsigned stationChannel = stationNode && stationNode->in_phyctxt && stationNode->in_phyctxt->channel ?
-            unsigned(ieee80211_chan2ieee(ic, stationNode->in_phyctxt->channel)) : 0;
-        const bool maskListenerOnly = awdlRxMacMaskValid && (awdlRxMacMask & (1U << kAwdlCoexMacId)) &&
-            !(awdlRxMacMask & 1U);
-        const bool channelListener = chanValid && stationChannel && unsigned(chanidx) == awdlCoexChannel &&
-            stationChannel != awdlCoexChannel;
-        if (maskListenerOnly || channelListener) {
+        if (awdlCoexListenerFrame(ic, chanValid, unsigned(chanidx), awdlRxMacMaskValid, awdlRxMacMask)) {
             ++awdlCoexPromiscDropped;
             mbuf_freem(m);
             return;
         }
-        // A present but zero mask names no context (iface132: always 0), so it doesn't count as evidence.
         if (!chanValid && !(awdlRxMacMaskValid && awdlRxMacMask))
             ++awdlCoexPromiscAmbiguous;
     }
@@ -13279,16 +13407,30 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
     }
     
     len = le16toh(desc->mpdu_len);
+    const bool rxDescAx = sc->sc_device_family >= IWX_DEVICE_FAMILY_AX210;
+    const uint8_t rxDescChan = rxDescAx ? desc->v3.channel : desc->v1.channel;
+    const uint32_t rxDescRate = le32toh(rxDescAx ? desc->v3.rate_n_flags : desc->v1.rate_n_flags);
+    const uint8_t rxDescMask = rxDescAx ? desc->v3.mac_context : 0;
     if (ic->ic_opmode == IEEE80211_M_MONITOR) {
         /* Allow control frames in monitor mode. */
         if (len < sizeof(struct ieee80211_frame_cts)) {
             ic->ic_stats.is_rx_tooshort++;
+            if (len <= maxlen - desc_size)
+                itlRxDiagNote(2, ic, (const uint8_t *)pktdata + desc_size, len, rxDescAx, rxDescMask, rxDescChan, rxDescRate);
             IC2IFP(ic)->netStat->inputErrors++;
             mbuf_freem(m);
             return;
         }
     } else if (len < sizeof(struct ieee80211_frame)) {
+        if (awdlCoexListenerFrame(ic, rxDescChan > 0 && rxDescChan < nitems(ic->ic_channels), rxDescChan, rxDescAx,
+                                  rxDescMask)) {
+            ++awdlCoexPromiscEarlyShort;
+            mbuf_freem(m);
+            return;
+        }
         ic->ic_stats.is_rx_tooshort++;
+        if (len <= maxlen - desc_size)
+            itlRxDiagNote(2, ic, (const uint8_t *)pktdata + desc_size, len, rxDescAx, rxDescMask, rxDescChan, rxDescRate);
         IC2IFP(ic)->netStat->inputErrors++;
         mbuf_freem(m);
         return;
@@ -13385,7 +13527,20 @@ iwx_rx_mpdu_mq(struct iwx_softc *sc, mbuf_t m, void *pktdata,
      * the TID supplied in QoS frame headers and this TID is implicitly
      * verified as part of the CCMP nonce.
      */
+    if ((mtod(m, const struct ieee80211_frame *)->i_fc[1] & IEEE80211_FC1_PROTECTED) &&
+        awdlCoexListenerFrame(ic, rxDescChan > 0 && rxDescChan < nitems(ic->ic_channels), rxDescChan, rxDescAx, rxDescMask)) {
+        ++awdlCoexPromiscEarlyProtected;
+        mbuf_freem(m);
+        return;
+    }
+    const uint32_t diagNotCcm = ic->ic_stats.is_ccmp_hw_notccm, diagMic = ic->ic_stats.is_ccmp_hw_micfail;
     if (iwx_rx_hwdecrypt(sc, m, le16toh(desc->status), &rxi)) {
+        if (itlRxDiag) {
+            const unsigned kind = ic->ic_stats.is_ccmp_hw_notccm != diagNotCcm ? 0 :
+                ic->ic_stats.is_ccmp_hw_micfail != diagMic ? 1 : 3;
+            itlRxDiagNote(kind, ic, mtod(m, const uint8_t *), (uint32_t)mbuf_len(m), rxDescAx, rxDescMask, rxDescChan,
+                          rxDescRate);
+        }
         mbuf_freem(m);
         return;
     }
@@ -26705,6 +26860,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         awdlSchedSp = itlResFlag("-itlschedsp", kItlResWork);
         awdlSchedStatusPublish();   // ITLAWDLSchedStatus from the start, "off (...)" included
         itlFwCrashRec = itlResFlag("-itlfwcrashrec", kItlResDiag);
+        itlRxDiag = itlResFlag("-itlrxdiag", 0);
         awdlAirtime = itlResFlag("-itlawdlairtime", kItlResDiag);
         awdlAmsduRx = PE_parse_boot_argn("-itlawdlamsdurx", &dummy, sizeof(dummy));
         awdlAmsduTx = PE_parse_boot_argn("-itlawdlamsdutx", &dummy, sizeof(dummy));

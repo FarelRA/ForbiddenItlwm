@@ -18,6 +18,20 @@ filters = source[start:end]
 handoff = source.index("if ((awdlFrame || baToUs) && awdlCoexRx)", rx_start)
 assert handoff < start
 assert "mbuf_freem(m);\n            return;" in source[handoff:start]
+# The listener rule is one helper, shared with iwx_rx_mpdu_mq's early drop.
+helper_start = source.index("static bool awdlCoexListenerFrame(")
+helper = source[helper_start:source.index("\n}\n", helper_start) + 3]
+# iwx_rx_mpdu_mq drops the listener's encrypted frames before the hardware decryption check counts them,
+# and its too-short control frames before is_rx_tooshort, with the same rule; AWDL frames are never encrypted.
+mq_start = source.index("iwx_rx_mpdu_mq(struct")
+mq = source[mq_start:source.index("\nvoid ItlIwx::", mq_start)]
+early = mq.index("IEEE80211_FC1_PROTECTED) &&\n        awdlCoexListenerFrame(")
+assert early < mq.index("if (iwx_rx_hwdecrypt(")
+assert "++awdlCoexPromiscEarlyProtected;\n        mbuf_freem(m);\n        return;" in mq[early:mq.index("if (iwx_rx_hwdecrypt(")]
+station_short = mq.index("} else if (len < sizeof(struct ieee80211_frame)) {")
+short_drop = mq.index("awdlCoexListenerFrame(", station_short)
+assert short_drop < mq.index("ic->ic_stats.is_rx_tooshort++;", station_short)
+assert mq.count("awdlCoexListenerFrame(") == 2
 
 program = r'''
 #include <cassert>
@@ -58,6 +72,7 @@ static ScanDiagCount itlScanDiag;
 static bool itlScanDiagOn;
 #endif
 
+''' + helper + r'''
 static void receiveFilters(ieee80211com *ic, Packet *m, int chanidx, bool chanValid) {
 ''' + filters + r'''
 }

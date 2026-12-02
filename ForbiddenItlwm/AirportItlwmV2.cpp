@@ -2666,6 +2666,10 @@ void AirportItlwm::publishRxErrors()
              s.is_rx_tooshort, s.is_ht_rx_ba_winmiss, s.is_ht_rx_ba_dup, s.is_ht_rx_frame_below_ba_winstart,
              s.is_ht_rx_ba_agreements, s.is_ht_rx_ba_unauth);
     setProperty("ItlwmRxErrors", text);
+    extern bool itlRxDiagText(char *out, size_t size);
+    static char diag[1400];
+    if (itlRxDiagText(diag, sizeof(diag)))
+        setProperty("ITLRxErrDiag", diag);
 }
 
 void AirportItlwm::watchdogAction(IOTimerEventSource *timer)
