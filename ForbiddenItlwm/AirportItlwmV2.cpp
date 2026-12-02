@@ -3104,6 +3104,15 @@ bool AirportItlwm::startDriver(IOService *provider)
     return true;
 }
 
+// #130: on restart or shut down macOS doesn't power the card off first, so the network was never told the Mac left.
+// Apple's driver disconnects here; the HAL sends a deauthentication when connected.
+void AirportItlwm::systemWillShutdown(IOOptionBits specifier)
+{
+    if (fHalService && (specifier == kIOMessageSystemWillRestart || specifier == kIOMessageSystemWillPowerOff))
+        fHalService->leaveNetwork();
+    super::systemWillShutdown(specifier);
+}
+
 void AirportItlwm::stop(IOService *provider)
 {
 #if defined(ITL_AWDL_NATIVE)
