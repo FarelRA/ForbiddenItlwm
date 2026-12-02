@@ -3768,15 +3768,25 @@ getCOUNTRY_CODE(OSObject *object,
         return kIOReturnError;
     cd->version = APPLE80211_VERSION;
     memset(user_override_cc, 0, sizeof(user_override_cc));
-    PE_parse_boot_argn("itlwm_cc", user_override_cc, 3);
+    if (PE_parse_boot_argn("itlwm_cc", user_override_cc, 3)) {
+        for (int i = 0; i < 2; ++i) {
+            if (user_override_cc[i] >= 'a' && user_override_cc[i] <= 'z')
+                user_override_cc[i] -= 'a' - 'A';
+        }
+    }
     /* user_override_cc > firmware_cc > geo_location_cc */
     strncpy((char*)cd->cc, user_override_cc[0] ? user_override_cc : ((cc_fw[0] == 'Z' && cc_fw[1] == 'Z' && geo_location_cc[0]) ? geo_location_cc : cc_fw), sizeof(cd->cc));
     return kIOReturnSuccess;
 }
 
+extern void itlMccNoteMacOSCountry(const char *country);
+
 IOReturn AirportItlwm::
 setCOUNTRY_CODE(OSObject *object, struct apple80211_country_code_data *data)
 {
+    if (!data || data->version > APPLE80211_VERSION)
+        return kIOReturnBadArgument;
+    itlMccNoteMacOSCountry(reinterpret_cast<const char *>(data->cc));
 #ifdef AIRPORT_WCL
     if (!data)
         return kIOReturnBadArgument;

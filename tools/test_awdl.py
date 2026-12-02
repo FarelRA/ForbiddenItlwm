@@ -77,3 +77,6 @@ with tempfile.TemporaryDirectory(prefix="forbidden-lqm-") as directory:
     subprocess.run([output], check=True)
 subprocess.run(["python3", str(root / "tests/awdl_tx_park.py")], check=True)
 subprocess.run(["python3", str(root / "tests/awdl_amsdu_send.py")], check=True)
+
+# Country experiment validates the actual two-byte mailbox, including nonterminated input.
+subprocess.run(["python3", str(root / "tests/macos_country_mailbox.py")], check=True)
