@@ -73,6 +73,24 @@ inline bool frameDumpNote(BasicFrameDump<Entries, Bytes> &d, uint64_t nowUS, con
     return true;
 }
 
+// After a kept frame's header bytes were changed just before sending (phy TX time, sync TLV channel): the newest
+// entry gets the same first `prefix` bytes, when it holds that frame (same source and sequence number).
+template <unsigned Entries, size_t Bytes>
+inline bool frameDumpRestampLast(BasicFrameDump<Entries, Bytes> &d, const uint8_t *data, size_t length,
+                                 size_t prefix = 47)
+{
+    if (!data || !d.next || length < 24 || prefix > Bytes)
+        return false;
+    BasicFrameDumpEntry<Bytes> &e = d.entry[(d.next - 1) % Entries];
+    if (e.length < 24 || memcmp(e.bytes + 10, data + 10, 6) || memcmp(e.bytes + 22, data + 22, 2))
+        return false;
+    size_t n = prefix < length ? prefix : length;
+    if (n > e.length)
+        n = e.length;
+    memcpy(e.bytes, data, n);
+    return true;
+}
+
 // Oldest first: per entry the 8-byte header (little endian) then the stored bytes. Returns the bytes written;
 // entries that don't fit whole are left out.
 template <unsigned Entries, size_t Bytes>

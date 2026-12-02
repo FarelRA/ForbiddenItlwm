@@ -891,6 +891,21 @@ void itlAWDLFrameDumpTx(const uint8_t *frame, size_t length, uint64_t)
         (void)ItlAWDL::frameDumpNote(awdlFrameDumpStore->bad, now, frame, length, 0, 0);
     }
 }
+// Just before a sync frame goes to the card: the phy TX time, which a Broadcom card stamps as the frame leaves (the
+// hand-off is as close as the driver gets), and on a channel-6 copy the channel it goes out on in the sync TLV
+// (frame parity report, fixes 2 and 3). The frame dump's copy of the frame gets the same bytes.
+static void awdlSyncFrameStamp(mbuf_t packet, uint8_t channel)
+{
+    const size_t length = packet ? mbuf_len(packet) : 0;
+    if (length < 47)
+        return;
+    auto *frame = static_cast<uint8_t *>(mbuf_data(packet));
+    if (channel)
+        (void)ItlAWDL::setSyncFrameChannel(frame, length, channel);
+    (void)ItlAWDL::setSyncFramePhyTime(frame, length, uint32_t(awdlUptimeUS()));
+    if (awdlFrameDump && awdlFrameDumpStore)
+        (void)ItlAWDL::frameDumpRestampLast(awdlFrameDumpStore->tx, frame, length);
+}
 static void awdlFrameDumpPublish()
 {
     IORegistryEntry *root = IORegistryEntry::getRegistryRoot();
@@ -20404,6 +20419,7 @@ awdlCh6TxSend(struct iwx_softc *sc, uint64_t nowUS)
         mbuf_freem(packet);
         return;
     }
+    awdlSyncFrameStamp(packet, kAwdlSchedCh6Channel);
     auto *node = ieee80211_ref_node(ic->ic_bss);
     awdlCh6TxSending = true;
     const int err = iwx_tx(sc, packet, node, EDCA_AC_BE, awdlCh6TxQueue);
@@ -21895,6 +21911,7 @@ awdlCoexTxSend(struct iwx_softc *sc)
                 awdlSyncRingAheadMax = uint32_t(awdlSyncSubmitRing);
         }
     }
+    awdlSyncFrameStamp(packet, 0);
     awdlCoexSending = true;
     const int err = iwx_tx(sc, packet, node, EDCA_AC_BE, awdlCoexQueue);
     awdlCoexSending = false;

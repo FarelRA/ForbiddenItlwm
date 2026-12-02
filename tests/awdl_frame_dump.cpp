@@ -143,6 +143,26 @@ int main()
         cases += 1;
     }
 
+    // The newest entry takes the stamped header bytes only when it holds that frame (source and sequence).
+    {
+        FrameDumpTx d{};
+        uint8_t f[80] = {};
+        f[0] = 0xd0; f[10] = 2; f[22] = 0x70; f[24] = 0x7f; f[40] = 4; f[41] = 6; f[43] = 149; f[46] = 149;
+        assert(!frameDumpRestampLast(d, f, sizeof(f)));
+        assert(frameDumpNote(d, 1000, f, sizeof(f), 0, 0));
+        uint8_t g[80];
+        memcpy(g, f, sizeof(g));
+        g[32] = 0x55; g[43] = 6; g[46] = 6; g[60] = 0x99;
+        assert(frameDumpRestampLast(d, g, sizeof(g)));
+        const auto &e = d.entry[0];
+        assert(e.bytes[32] == 0x55 && e.bytes[43] == 6 && e.bytes[46] == 6 && e.bytes[60] == 0);
+        g[22] = 0x80;
+        assert(!frameDumpRestampLast(d, g, sizeof(g)));
+        g[22] = 0x70; g[11] = 9;
+        assert(!frameDumpRestampLast(d, g, sizeof(g)));
+        cases += 1;
+    }
+
     printf("awdl_frame_dump: %u cases passed\n", cases);
     return 0;
 }
