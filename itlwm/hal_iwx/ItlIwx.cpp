@@ -129,6 +129,7 @@ extern bool itlAWDLDefaults();
 #include <AWDLRegulatory.hpp>
 #include <AWDLBlockAck.hpp>
 #include <AWDLPeerHandoff.hpp>
+#include <AWDLCacheStations.hpp>
 #include <AWDLPeerSlot.hpp>
 #include <AWDLPeerCache.hpp>
 #include <AWDLChannelMix.hpp>
@@ -7082,6 +7083,9 @@ static bool awdlPeerHandoffEnabled() { return awdlCoexPeerHandoffEnabled; }
 static ItlAWDL::PeerHandoff awdlCoexPeerHandoff;
 static uint32_t awdlCoexPeerHandoffRetired, awdlCoexPeerHandoffErrors;
 static uint32_t awdlCoexPeerHandoffLastSlot; // diagnostic: the slot the last handoff freed
+// Stations that follow macOS's peer cache (AWDLCacheStations.hpp). -itlawdlnocachestations: the old rules only.
+static bool awdlCacheStationsOn;
+static ItlAWDL::CacheStations awdlCacheStations;
 // Changes whenever a usable slot's station is added (each add bumps that slot's epoch): a handoff request is tied
 // to the slots as they were when it was heard.
 static uint32_t awdlPeerTableEpoch()
@@ -7849,6 +7853,14 @@ static void awdlCoexPublish()
             root->setProperty("ITLAWDLCoexPeerHandoffRetired", awdlCoexPeerHandoffRetired, 32);
             root->setProperty("ITLAWDLCoexPeerHandoffErrors", awdlCoexPeerHandoffErrors, 32);
             root->setProperty("ITLAWDLCoexPeerHandoffLastSlot", awdlCoexPeerHandoffLastSlot, 32);
+            {
+                char text[160];
+                const ItlAWDL::CacheStations &c = awdlCacheStations;
+                snprintf(text, sizeof(text), "%s; macOS adds %u deletes %u; stations added %u removed %u; "
+                         "cancelled %u; waiting %u expired %u", awdlCacheStationsOn ? "on" : "off", c.adds, c.deletes,
+                         c.stationAdds, c.stationRemoves, c.cancels, c.wanting(), c.wantsExpired);
+                root->setProperty("ITLAWDLCacheStations", text);
+            }
             root->setProperty("ITLAWDLCoexRateStep", uint32_t(awdlCoexRateStep), 32);
             root->setProperty("ITLAWDLCoexRateUps", awdlCoexRateUps, 32);
             root->setProperty("ITLAWDLCoexRateDowns", awdlCoexRateDowns, 32);
@@ -9189,6 +9201,19 @@ unsigned itlAWDLDataPeers(ItlAWDL::DataPeer *out, unsigned max, uint64_t withinU
     return n;
 }
 
+// AirportItlwmV2.cpp's setPEER_CACHE_CONTROL, for each add (0), update (6) or delete (2) it accepted: the stations
+// follow macOS's cache (AWDLCacheStations.hpp). Bookkeeping only; the Block Ack task does the firmware work.
+void itlAWDLPeerCacheChanged(uint32_t opcode, const uint8_t *mac)
+{
+    if (!awdlCacheStationsOn || !awdlCoexMultiActive || !mac)
+        return;
+    const uint64_t now = awdlUptimeUS();
+    if (opcode == ItlAWDL::PeerCacheRequests::kOpAdd || opcode == ItlAWDL::PeerCacheRequests::kOpUpdate)
+        awdlCacheStations.cached(awdlPeers, awdlPeerSlotsUsable, mac, now);
+    else if (opcode == ItlAWDL::PeerCacheRequests::kOpDelete)
+        awdlCacheStations.uncached(awdlPeers, awdlPeerSlotsUsable, mac, now);
+}
+
 // the election result and clock for our frames (AirportItlwmV2.cpp), while the follower runs with
 // -itlschedclock and the election ran in the last second. Following a peer: its master, our sync node, the
 // distance, the master's metric and counter, and the master's clock when its sync TLV is recent (else our
@@ -10090,6 +10115,8 @@ awdlCoexBaRemovePeer(struct iwx_softc *sc, ItlAWDL::PeerSlot &awdlPeer)
 {
     awdlPeer.requests.clear();
     awdlPeer.answerLength = 0;
+    awdlPeer.macCached = false;
+    awdlPeer.uncachedUS = 0;
     awdlPeerHoldFree(awdlPeerIndex(awdlPeer));
     if (!awdlPeer.added)
         return 0;
@@ -10286,6 +10313,7 @@ awdlCoexBaAddPeer(struct iwx_softc *sc, ItlAWDL::PeerSlot &awdlPeer, const uint8
     }
     awdlPeer.added = true;
     ++awdlPeerSlotAdds;
+    awdlCacheStations.claim(awdlPeer);
     awdlPeer.diagTxBulk = awdlPeer.diagRxBulk = 0;
     awdlPeer.diagRxWidth = 0;
     awdlPeer.diagRxChannel = 0;
@@ -10579,25 +10607,40 @@ awdlCoexBaRxPeer(struct iwx_softc *sc, ItlAWDL::PeerSlot &awdlPeer, int gen, uin
         return true;
     }
     const AwdlSendingPeer sending(awdlPeer);
+    // macOS uncached the peer (AWDLCacheStations.hpp) and the grace has passed with no data since, and nothing waits
+    // to go to it: its receive sessions are torn down as idle ones (DELBA), then its station goes.
+    bool uncacheDue = false;
+    if (awdlCacheStationsOn && awdlCacheStations.removalDue(awdlPeer, now)) {
+        const unsigned index = awdlPeerIndex(awdlPeer);
+        const int queue = awdlPeer.txQueue;
+        const bool waiting = (index < ItlAWDL::kMaxPeerSlots && !awdlPeerHold[index].empty()) ||
+            (queue >= 0 && queue < int(nitems(sc->txq)) && sc->txq[queue].queued) || awdlPeer.answerLength ||
+            awdlPeer.resumePending || awdlPeer.queueAllocPending;
+        uncacheDue = !waiting;
+    }
     // Keep the station and TX agreement while the peer is still known and
     // has exchanged data in the last ten minutes. A further slot's station (receive only) goes after 60 s
-    // without data once its receive sessions have gone, so idle peers give their station back.
+    // without data once its receive sessions have gone, so idle peers give their station back. A peer macOS holds
+    // in its cache keeps its station until macOS deletes it (only the ten-minute limit still applies).
     if (awdlPeer.added && awdlPeer.requests.empty()) {
         const bool expired = !awdlCoexPeerKnown(awdlPeer.addr, now);
         const uint64_t quiet = now > awdlPeer.lastUS ? now - awdlPeer.lastUS : 0;
-        const bool idle = &awdlPeer == &awdlPeers[0] ? quiet > 600000000ULL :
-            !awdlPeer.rxTids && quiet > 60000000ULL;
-        if (expired || idle) {
-            awdlCoexBaEvent('X', expired ? 1U : 2U, awdlPeer.txState, 0);
+        const bool idle = &awdlPeer == &awdlPeers[0] || (awdlCacheStationsOn && awdlPeer.macCached) ?
+            quiet > 600000000ULL : !awdlPeer.rxTids && quiet > 60000000ULL;
+        const bool uncachedGone = uncacheDue && !awdlPeer.rxTids;
+        if (expired || idle || uncachedGone) {
+            awdlCoexBaEvent('X', uncachedGone ? 3U : expired ? 1U : 2U, awdlPeer.txState, 0);
             if (awdlSlotDiag)
-                awdlSlotDiagState.noteEvent(now, expired ? 'X' : 'I', uint8_t(&awdlPeer - awdlPeers));
+                awdlSlotDiagState.noteEvent(now, uncachedGone ? 'C' : expired ? 'X' : 'I', uint8_t(&awdlPeer - awdlPeers));
+            if (uncachedGone)
+                ++awdlCacheStations.stationRemoves;
             (void)awdlCoexBaRemovePeer(sc, awdlPeer);
             return false;
         }
     }
     const auto rxTidIdle = [&](unsigned tid) {
         const uint64_t last = awdlPeer.rxTidLastUS[tid];
-        return last && now >= last && now - last > 60000000ULL;
+        return uncacheDue || (last && now >= last && now - last > 60000000ULL);
     };
     const auto waitingForDelba = [&]() {
         return awdlPeer.delbaWaitTid >= 0 && awdlPeer.delbaWaitGen == gen &&
@@ -11212,6 +11255,8 @@ awdlCoexBaHandle(struct iwx_softc *sc)
             awdlPeerHoldFree(i);
             awdlPeer.requests.clear();
             awdlPeer.added = false;
+            awdlPeer.macCached = false;
+            awdlPeer.uncachedUS = 0;
             awdlPeer.accepted = false;
             awdlPeer.rxTids = 0;
             awdlPeer.rxTidTeardown = 0;
@@ -11300,6 +11345,31 @@ awdlCoexBaHandle(struct iwx_softc *sc)
     for (unsigned i = 1; i < awdlPeerSlotsUsable; ++i)
         if (!awdlCoexBaRxPeer(sc, awdlPeers[i], gen, tok, awdlUptimeUS()))
             return;
+    // A peer macOS cached without a station gets one in a free slot (AWDLCacheStations.hpp), as a Broadcom chip
+    // creates its per-peer state on macOS's add. One add per pass.
+    if (awdlCacheStationsOn && stillOurs()) {
+        const uint64_t wantNow = awdlUptimeUS();
+        if (ItlAWDL::CacheStations::Want *want = awdlCacheStations.next(awdlPeers, awdlPeerSlotsUsable, wantNow)) {
+            ItlAWDL::PeerSlot *free = nullptr;
+            for (unsigned i = awdlFirstPeerSlot(); i < awdlPeerSlotsUsable && !free; ++i) {
+                ItlAWDL::PeerSlot &s = awdlPeers[i];
+                if (!s.added && !s.adding && s.requests.empty() && (i == 0 || s.failedGen != gen))
+                    free = &s;
+            }
+            if (free && awdlCoexPeerKnown(want->addr, wantNow)) {
+                uint8_t peer[6];
+                memcpy(peer, want->addr, sizeof(peer));
+                if (awdlCoexBaAddPeer(sc, *free, peer))
+                    return;
+                if (!stillOurs()) {
+                    (void)awdlCoexBaRemovePeer(sc, *free);
+                    return;
+                }
+                ++awdlCacheStations.stationAdds;
+                return;
+            }
+        }
+    }
     const uint64_t answerNow = awdlUptimeUS();
     // Promiscuous receive off for as long as the peer's station exists (or, with the A/B flag, the old
     // traffic hysteresis). It comes back on when the peer station goes. (PR #57)
@@ -21396,6 +21466,7 @@ awdlCoexListener(struct iwx_softc *sc, bool add)
         awdlCoexSameChannelProbe.noteApplied(false, awdlUptimeUS());
         awdlCoexSameChannelProbe.restorePending = false;
         awdlCoexPeerHandoff.clear();
+        awdlCacheStations.clearWants();
         awdlCoexPromiscLive = false;
         awdlCoexPromiscUncertain = false;
         // Every slot's station went with it. (This also stands in for awdlCoexBaHandle's own generation reset,
@@ -21406,6 +21477,8 @@ awdlCoexListener(struct iwx_softc *sc, bool add)
             awdlPeer.station = ItlAWDL::stationForSlot(i);
             awdlPeerHoldFree(i);   // the firmware dropped their queues
             awdlPeer.added = false;
+            awdlPeer.macCached = false;
+            awdlPeer.uncachedUS = 0;
             awdlPeer.accepted = false;
             awdlPeer.requests.clear();
             awdlPeer.rxTids = 0;
@@ -26557,6 +26630,9 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         awdlCoexSameChannelProbe.enabled = awdlCoexBaTxEnabled &&
             !PE_parse_boot_argn("-itlawdlnosamechprobe", &dummy, sizeof(dummy));
         awdlCoexPeerHandoffEnabled = awdlCoexData && PE_parse_boot_argn("-itlawdlpeerhandoff", &dummy, sizeof(dummy));
+        // On by default from 0.7.0-beta.2 (AWDLCacheStations.hpp); -itlawdlnocachestations keeps the old rules.
+        awdlCacheStationsOn = awdlCoexData && !PE_parse_boot_argn("-itlawdlnocachestations", &dummy, sizeof(dummy));
+        awdlCacheStations.clearWants();
         // On by default from 0.7.0-beta.1 (part of the tested set: -itlawdlnomultipeer or -itlawdlnodefaults turns
         // it off; -itlawdlmultipeer stays accepted).
         awdlCoexMultiPeer = awdlCoexData && itlAWDLFlag("-itlawdlmultipeer");

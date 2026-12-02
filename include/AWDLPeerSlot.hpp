@@ -26,6 +26,9 @@ struct PeerSlot {
     uint32_t epoch = 0;          // bumped on every add, so work for an older station is recognised
     uint32_t width = 0;          // 80 or 20, the width the station was added with (0 before the first)
     uint64_t lastUS = 0;         // last heard from or sent to
+    // macOS's peer cache (AWDLCacheStations.hpp): it holds this peer, and when it last deleted it (0 = not pending).
+    bool macCached = false;
+    uint64_t uncachedUS = 0;
     // Receive Block Ack: requests waiting, sessions by TID, and our answer.
     PendingAddbaRequests requests;
     uint8_t rxTids = 0, rxTidTeardown = 0, rxIdleTids = 0;

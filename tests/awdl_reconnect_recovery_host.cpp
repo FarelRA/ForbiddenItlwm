@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <libkern/OSByteOrder.h>
 #include "AWDLPeerHandoff.hpp"
+#include "AWDLCacheStations.hpp"
 // PEER_SLOT
 static void awdlPeerHoldFree(unsigned) {}   // held further-slot frames (none in these tests)
 #define htole32 OSSwapHostToLittleInt32
@@ -102,6 +103,7 @@ static bool awdlSchedSecondSwitching, awdlSchedSecondDraining;
 static ieee80211_channel *awdlSchedSecondTuned;   // -itlschedsecond: reset by the listener add and removal
 static const char *awdlCoexMultiState;
 static ItlAWDL::PeerHandoff awdlCoexPeerHandoff;
+static ItlAWDL::CacheStations awdlCacheStations;
 static ItlAWDL::BaFilterState awdlCoexBaFilter;
 static uint8_t awdlCoexAddr[6], awdlCoexAddrInFirmware[6];
 static std::vector<std::string> events;

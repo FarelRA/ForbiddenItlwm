@@ -379,6 +379,7 @@ IOReturn ItlAWDLInterface::setAWDL_PEER_TRAFFIC_REGISTRATION(apple80211_awdl_pee
 // does, answers with the indication (AWDLPeerCache.hpp, posted from runPeerCache): IO80211 lowers the count
 // only on the delete indication. (An earlier note here said it couldn't reach IO80211 on awdl0; the 26.7.2
 // AWDL peer manager passes event 0x33 on while AWDL is on.)
+extern void itlAWDLPeerCacheChanged(uint32_t opcode, const uint8_t *mac);
 IOReturn ItlAWDLInterface::setPEER_CACHE_CONTROL(apple80211_peer_cache_control *data)
 {
     if (!nativeState.accept || !peerCacheAccept) {
@@ -408,6 +409,9 @@ IOReturn ItlAWDLInterface::setPEER_CACHE_CONTROL(apple80211_peer_cache_control *
     } else {
         peerCacheDeletes++;
     }
+    // The stations follow macOS's cache (AWDLCacheStations.hpp), for each request it accepted.
+    if (result == kIOReturnSuccess)
+        itlAWDLPeerCacheChanged(opcode, raw + 8);
     peerCacheLastOp = opcode;
     peerCacheLastVersion = version;
     peerCacheLastPeer[0] = raw[12];

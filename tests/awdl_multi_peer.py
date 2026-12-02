@@ -53,6 +53,7 @@ program = r'''
 #include <AWDLObservation.hpp>
 #include <AWDLBlockAck.hpp>
 #include <AWDLPeerSlot.hpp>
+#include <AWDLCacheStations.hpp>
 #include <AWDLBaTxRules.hpp>
 #define htole16(x) (x)
 #define htole32(x) (x)
@@ -92,6 +93,8 @@ static unsigned awdlPeerSlotsUsable = 3;
 using mbuf_t = void *;
 static void mbuf_freem(mbuf_t) {}
 static ItlAWDL::BoundedFifo<mbuf_t, 128> awdlPeerHold[ItlAWDL::kMaxPeerSlots];
+static bool awdlCacheStationsOn;   // off here: these cases test the old rules
+static ItlAWDL::CacheStations awdlCacheStations;
 static uint8_t awdlCoexSendingPeer;
 static uint8_t sentFor[64];   // the slot each sent management frame was credited to
 static uint32_t awdlPeerSlotAdds, awdlPeerSlotRemoves, awdlPeerSlotFailures;
@@ -257,6 +260,8 @@ static void reset() {
     hardware = iwx_softc{};
     clockUS = 100000000ULL;
     known = true;
+    awdlCacheStationsOn = false;
+    awdlCacheStations = ItlAWDL::CacheStations{};
 }
 int main() {
     unsigned cases = 0;
@@ -548,6 +553,54 @@ int main() {
     const uint32_t retriesBefore = awdlPeerTxRetries;
     (void)driver.awdlCoexBaTxPeer(&hardware, awdlPeers[1], hardware.sc_generation, awdlCoexToken, clockUS + 31000000ULL);
     assert(awdlPeerTxRetries == retriesBefore + 1 && awdlPeers[1].txState != kCoexBaTxFailed);
+    ++cases;
+    // Stations that follow macOS's peer cache (AWDLCacheStations.hpp): a cached peer keeps its station past the old
+    // 60 s rule; one macOS uncached loses its sessions (DELBA) and then its station once the grace has passed with
+    // no data; data after the delete cancels it.
+    reset();
+    awdlCacheStationsOn = true;
+    assert(deliver(request(10, 0, 1)) && deliver(request(11, 0, 2)) && deliver(request(12, 0, 3)));
+    settle();
+    assert(awdlPeers[0].added && awdlPeers[1].added && awdlPeers[2].added);
+    for (unsigned i = 0; i < 3; ++i)
+        awdlCacheStations.cached(awdlPeers, awdlPeerSlotsUsable, awdlPeers[i].addr, clockUS);
+    assert(awdlPeers[1].macCached && awdlPeers[2].macCached);
+    clockUS += 61000000ULL;
+    for (unsigned i = 0; i < 3; ++i) {
+        for (unsigned t = 0; t < 8; ++t)
+            if (awdlPeers[i].rxTids & (1U << t))
+                awdlPeers[i].rxTidLastUS[t] = clockUS - 30000000ULL;
+        awdlPeers[i].lastUS = clockUS - 61000000ULL;
+        awdlPeers[i].dataRxUS = clockUS - 61000000ULL;
+    }
+    settle();
+    assert(awdlPeers[1].added && awdlPeers[2].added);                     // cached: the 60 s rule doesn't apply
+    const size_t commandsBefore = commands.size();
+    awdlCacheStations.uncached(awdlPeers, awdlPeerSlotsUsable, awdlPeers[1].addr, clockUS);
+    awdlCacheStations.uncached(awdlPeers, awdlPeerSlotsUsable, awdlPeers[2].addr, clockUS);
+    clockUS += 4000000ULL;
+    settle();
+    assert(awdlPeers[1].added && awdlPeers[2].added && commands.size() == commandsBefore);   // inside the grace
+    awdlPeers[2].dataTxUS = clockUS;                                       // slot 2's peer is in use again
+    for (int round = 0; round < 8; ++round) {
+        clockUS += 1000000ULL;
+        settle();
+    }
+    assert(awdlPeers[0].added && !awdlPeers[1].added && awdlPeers[2].added);
+    assert(count(0x18, 5, 0x10) == 1 && count(0x19, 5) == 1);           // its session went first, then the station
+    assert(count(0x19, 6) == 0 && !awdlPeers[2].uncachedUS);
+    assert(awdlCacheStations.stationRemoves == 1 && awdlCacheStations.cancels == 1);
+    ++cases;
+    // Without the feature the same deletes change nothing (the old rules).
+    reset();
+    assert(deliver(request(11, 0, 2)) && deliver(request(12, 0, 3)));
+    settle();
+    awdlCacheStations.uncached(awdlPeers, awdlPeerSlotsUsable, awdlPeers[1].addr, clockUS);
+    for (int round = 0; round < 10; ++round) {
+        clockUS += 1000000ULL;
+        settle();
+    }
+    assert(awdlPeers[1].added);
     ++cases;
     printf("PASS %u multi-peer receive and send Block Ack scenarios on the real task steps (host mocks only)\n", cases);
 }
