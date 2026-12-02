@@ -9,9 +9,11 @@
 // ITLAWDLPeerCache read "on, no requests yet" and the count stayed 0 through every transfer (2026-11-28 log).
 //
 // So the driver does the two halves a real Mac's stack and chip do:
-// 1. For each peer AWDL data went to or came from in the last 2 s, it calls the interface's cachePeer (IO80211's
-//    IO80211VirtualInterface::cachePeer, the same addPeerToFWCache with all of IO80211's own checks: AWDL on, space,
-//    the peer's HT/VHT, its 1 s throttle). At most once a second per peer, and no more once IO80211 says it is cached.
+// 1. For each peer unicast AWDL data went to or came from in the last 2 s, with a firmware station or not (a real
+//    Mac caches the peer on its first unicast packet, so the HELLO and ASK before a transfer already count), it
+//    calls the interface's cachePeer (IO80211's IO80211VirtualInterface::cachePeer, the same addPeerToFWCache with
+//    all of IO80211's own checks: AWDL on, space, the peer's HT/VHT, its 1 s throttle). At most once a second per
+//    peer, and no more once IO80211 says it is cached.
 // 2. Like the chip, it answers each request IO80211 sent with the firmware's indication, event 51
 //    (APPLE80211_M_PEER_CACHE_CONTROL, 0x33): opcode 1 after an add (handlePeerAddIndication moves the peer from
 //    "being cached" to the firmware's list), 3 after a delete (handlePeerDeleteIndication lowers the count). On awdl0
@@ -38,6 +40,33 @@ struct DataPeer {
     uint8_t addr[6];
     uint64_t rxUS, txUS;
 };
+
+// Adds `addr` with its data times to `out` (holding `n`, room for `max`) unless it is already there, keeping the
+// newer times when it is. Returns the new count.
+inline unsigned addDataPeer(DataPeer *out, unsigned n, unsigned max, const uint8_t *addr, uint64_t rxUS,
+                            uint64_t txUS) {
+    for (unsigned i = 0; i < n; ++i) {
+        if (memcmp(out[i].addr, addr, 6))
+            continue;
+        if (rxUS > out[i].rxUS)
+            out[i].rxUS = rxUS;
+        if (txUS > out[i].txUS)
+            out[i].txUS = txUS;
+        return n;
+    }
+    if (n >= max)
+        return n;
+    memcpy(out[n].addr, addr, 6);
+    out[n].rxUS = rxUS;
+    out[n].txUS = txUS;
+    return n + 1;
+}
+
+// Unicast data went to or came from the peer within `withinUS` of `nowUS` (times in the future don't count).
+inline bool recentData(uint64_t rxUS, uint64_t txUS, uint64_t nowUS, uint64_t withinUS) {
+    const uint64_t last = rxUS > txUS ? rxUS : txUS;
+    return last && last <= nowUS && nowUS - last <= withinUS;
+}
 
 struct PeerCacheRequests {
     static constexpr unsigned kPeers = 12;          // the driver's AWDL peer slots

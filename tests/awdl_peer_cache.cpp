@@ -170,6 +170,31 @@ int main() {
         ++cases;
     }
 
+    // The data peers list: a peer with a station comes first, one without is added after it, a peer in both keeps
+    // the newer times, and nothing is added past `max`.
+    {
+        DataPeer list[2] = {};
+        unsigned n = addDataPeer(list, 0, 2, phone, 100, 0);
+        assert(n == 1 && !memcmp(list[0].addr, phone, 6) && list[0].rxUS == 100);
+        n = addDataPeer(list, n, 2, mac2, 0, 300);
+        assert(n == 2 && !memcmp(list[1].addr, mac2, 6) && list[1].txUS == 300);
+        n = addDataPeer(list, n, 2, phone, 50, 200);   // already listed: older rx kept as 100, newer tx taken
+        assert(n == 2 && list[0].rxUS == 100 && list[0].txUS == 200);
+        const uint8_t third[6] = {0x0a, 9, 9, 9, 9, 9};
+        assert(addDataPeer(list, n, 2, third, 1, 1) == 2);
+        ++cases;
+    }
+
+    // Recent data: either direction within the window counts; none, too old, or a time after now does not.
+    {
+        assert(recentData(1000000, 0, 2500000, 2000000));
+        assert(recentData(0, 1000000, 3000000, 2000000));
+        assert(!recentData(0, 0, 3000000, 2000000));
+        assert(!recentData(500000, 900000, 3000000, 2000000));
+        assert(!recentData(4000000, 0, 3000000, 2000000));
+        ++cases;
+    }
+
     printf("AWDL peer cache: %u cases passed (host only)\n", cases);
     return 0;
 }

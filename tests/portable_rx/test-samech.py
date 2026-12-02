@@ -167,4 +167,7 @@ a=s.index('iwx_rx_mpdu_mq(struct');b=s.index("\nvoid ItlIwx::",a);assert hashlib
 # -itlpeercache: unicast data from a known peer to the Mac's own address also records its time on the peer slot
 # (dataRxUS), for IO80211's per-peer activity time (one added statement; every receive check and the hand-off are
 # unchanged).
-a=s.index('iwx_rx_frame(struct');b=s.index("\nvoid ItlIwx::",a);assert hashlib.sha256(s[a:b].encode()).hexdigest()=='94616c42e980b0bb8d53b8a0abe9201439ba7a6d704754624d9990f07351a4cc'
+# -itlpeercache, first contact: the same unicast data also records its time on the peer's heard entry
+# (awdlCoexPeerData), so a peer without a station is cached too (two added lines; every receive check and the
+# hand-off are unchanged).
+a=s.index('iwx_rx_frame(struct');b=s.index("\nvoid ItlIwx::",a);assert hashlib.sha256(s[a:b].encode()).hexdigest()=='3fa7da705b8b1c2fbb93c417250c24726719ab9e47c7847e3f051ab71944c981'

@@ -7005,7 +7005,15 @@ static bool awdlCoexPeerSequence(const uint8_t *frame, size_t length, uint8_t ou
 static uint32_t awdlCoexAwdlAction, awdlCoexAwdlData, awdlCoexOther, awdlCoexChannel, awdlCoexPublished;
 // Data is handed to awdl0 only from a source heard sending valid AWDL action frames in the last 60 s
 // (iface129 review, 5). Addresses stay in memory only and are never published.
-struct AwdlCoexPeer { uint8_t addr[6]; uint64_t heardUS; unsigned channel; uint32_t token; };
+// dataRxUS/dataTxUS: its last unicast data to the Mac and from the Mac (uptime, us; 0 = none), station or not, for
+// itlAWDLDataPeers.
+struct AwdlCoexPeer {
+    uint8_t addr[6];
+    uint64_t heardUS;
+    unsigned channel;
+    uint32_t token;
+    uint64_t dataRxUS, dataTxUS;
+};
 // More entries than peer slots (12), and a peer whose station exists is never the one replaced (#45 review RX-8).
 static AwdlCoexPeer awdlCoexPeers[16];
 static uint32_t awdlCoexPeerCacheReplaced;
@@ -7448,11 +7456,22 @@ static void awdlCoexPeerHeard(const uint8_t *addr, uint64_t nowUS)
         slot = victim ? victim : &awdlCoexPeers[0];
         if (slot->heardUS)
             ++awdlCoexPeerCacheReplaced;
+        slot->dataRxUS = slot->dataTxUS = 0;   // a new peer's entry: no data yet
     }
     memcpy(slot->addr, addr, 6);
     slot->heardUS = nowUS;
     slot->channel = awdlCoexChannel;
     slot->token = awdlCoexToken;
+}
+// Unicast data from (rx) or to the peer: its entry's time, if this listener heard it (itlAWDLDataPeers).
+static void awdlCoexPeerData(const uint8_t *addr, uint64_t nowUS, bool rx)
+{
+    for (auto &p : awdlCoexPeers) {
+        if (!p.heardUS || memcmp(p.addr, addr, 6) || p.token != awdlCoexToken)
+            continue;
+        (rx ? p.dataRxUS : p.dataTxUS) = nowUS;
+        return;
+    }
 }
 static void awdlCoexNoteRejectReason(const uint8_t *addr, uint64_t nowUS)
 {
@@ -9090,8 +9109,10 @@ unsigned itlAWDLPeerCacheMaximum()
 }
 
 // AirportItlwmV2.cpp, -itlpeercache (AWDLPeerCache.hpp): the AWDL peers that data went to or came from within
-// `withinUS`, the ones with a firmware station, at most `max`. IO80211 caches such a peer on its first unicast packet
-// on a real Mac; this driver's data doesn't pass through that code. 0 when the listener isn't up.
+// `withinUS`, at most `max`: first the ones with a firmware station, then the ones this listener exchanged unicast
+// data with that have none yet (the HELLO and ASK before a transfer, or a short exchange that never asks for Block
+// Ack). IO80211 caches such a peer on its first unicast packet on a real Mac; this driver's data doesn't pass
+// through that code. 0 when the listener isn't up.
 // Also the times of each one's last unicast data received and sent (driver uptime, us; 0 = none), which IO80211's
 // data path would have recorded on the peer; *nowUS is the driver's uptime they are measured against.
 unsigned itlAWDLDataPeers(ItlAWDL::DataPeer *out, unsigned max, uint64_t withinUS, uint64_t *nowUS)
@@ -9105,10 +9126,16 @@ unsigned itlAWDLDataPeers(ItlAWDL::DataPeer *out, unsigned max, uint64_t withinU
         const ItlAWDL::PeerSlot &s = awdlPeers[i];
         if (!s.added || !s.lastUS || now < s.lastUS || now - s.lastUS > withinUS)
             continue;
-        memcpy(out[n].addr, s.addr, 6);
-        out[n].rxUS = s.dataRxUS <= now ? s.dataRxUS : 0;
-        out[n].txUS = s.dataTxUS <= now ? s.dataTxUS : 0;
-        ++n;
+        n = ItlAWDL::addDataPeer(out, n, max, s.addr, s.dataRxUS <= now ? s.dataRxUS : 0,
+                                 s.dataTxUS <= now ? s.dataTxUS : 0);
+    }
+    for (const auto &p : awdlCoexPeers) {
+        if (n >= max)
+            break;
+        if (!p.heardUS || p.token != awdlCoexToken || !ItlAWDL::recentData(p.dataRxUS, p.dataTxUS, now, withinUS))
+            continue;
+        n = ItlAWDL::addDataPeer(out, n, max, p.addr, p.dataRxUS <= now ? p.dataRxUS : 0,
+                                 p.dataTxUS <= now ? p.dataTxUS : 0);
     }
     return n;
 }
@@ -9778,6 +9805,8 @@ awdlCoexDataPump(struct iwx_softc *sc, unsigned budget)
         --budget;
         const uint8_t *nextBytes = static_cast<const uint8_t *>(mbuf_data(next));
         const bool unicast = mbuf_len(next) >= 24 && !(nextBytes[4] & 1);
+        if (unicast)
+            awdlCoexPeerData(nextBytes + 4, awdlUptimeUS(), false);
         // A further slot's peer (-itlawdlmultipeer) keeps its own count; slot 0's and the rest as before.
         ItlAWDL::PeerSlot *own = unicast && awdlPeerSlotsUsable > 1 ?
             ItlAWDL::addedSlotFor(awdlPeers + 1, awdlPeerSlotsUsable - 1, nextBytes + 4) : nullptr;
@@ -12485,6 +12514,8 @@ iwx_rx_frame(struct iwx_softc *sc, mbuf_t m, int chanidx,
                 } else if (ItlAWDL::parseDataFrame(cf, dataLen, false, &view) == ItlAWDL::ParseResult::Valid) {
                     memcpy(awdlCoexDataBuf, cf, dataLen);
                     memset(awdlCoexDataBuf + dataLen, 0, 4);
+                    if (!(cf[4] & 1) && awdlCoexAddrKnown && ItlAWDL::sameAddress(cf + 4, awdlCoexAddr))
+                        awdlCoexPeerData(cf + 10, awdlUptimeUS(), true);
                     if (ItlAWDL::PeerSlot *dataSlot = ItlAWDL::addedSlotFor(awdlPeers, awdlPeerSlotsUsable, cf + 10)) {
                         ItlAWDL::PeerSlot &awdlPeer = *dataSlot;
                         awdlPeer.lastUS = awdlUptimeUS();
