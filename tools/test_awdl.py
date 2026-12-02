@@ -66,6 +66,10 @@ if os.environ.get("FORBIDDEN_SONOMA_BLUETOOTHD"):
 if os.environ.get("FORBIDDEN_2673_BLUETOOTHD"):
     subprocess.run(["python3", str(root / "tests/btleadv_patterns.py"), "--set", "2673",
                     "--binary", os.environ["FORBIDDEN_2673_BLUETOOTHD"]], check=True)
+    subprocess.run(["python3", str(root / "tests/btleadv_localkeys.py"),
+                    "--binary", os.environ["FORBIDDEN_2673_BLUETOOTHD"]], check=True)
+    subprocess.run(["python3", str(root / "tests/btleadv_irk_patterns.py"),
+                    "--binary", os.environ["FORBIDDEN_2673_BLUETOOTHD"]], check=True)
 # The Sequoia table needs a 15.8.3 bluetoothd, which isn't on a Tahoe Mac. Point this at one to check it.
 if os.environ.get("FORBIDDEN_SEQUOIA_BLUETOOTHD"):
     subprocess.run(["python3", str(root / "tests/btleadv_patterns.py"), "--target", "sequoia",

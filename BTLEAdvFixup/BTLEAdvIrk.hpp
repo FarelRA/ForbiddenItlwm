@@ -95,9 +95,12 @@ inline IrkTranslation translateIrkCommand(const uint8_t *cmd, size_t len) {
 // The command sent in the vendor command's place, and the Command Complete bluetoothd gets back for it.
 static const uint8_t kIrkMarker[3] = {uint8_t(kOpReadLocalVersion & 0xff), uint8_t(kOpReadLocalVersion >> 8), 0};
 
-// If event is the Command Complete of the marker, rewrites it in place into 0xFCE9's with the given status and
-// returns the new length (6); otherwise returns length unchanged. num_hci_command_packets is kept.
-inline size_t rewriteIrkMarker(uint8_t *event, size_t length, uint8_t status) {
+// If event is the Command Complete of the marker, rewrites it in place into 0xFCE9's with the given status,
+// sets *matched (if non-null) to true, and returns the new length (6); otherwise returns length unchanged.
+// num_hci_command_packets is kept.
+inline size_t rewriteIrkMarker(uint8_t *event, size_t length, uint8_t status, bool *matched = nullptr) {
+    if (matched)
+        *matched = false;
     if (!event || length < 6 || event[0] != kEvtCommandComplete || event[1] < 4)
         return length;
     if (uint16_t(event[3] | event[4] << 8) != kOpReadLocalVersion)
@@ -106,6 +109,8 @@ inline size_t rewriteIrkMarker(uint8_t *event, size_t length, uint8_t status) {
     event[3] = uint8_t(kOpVendorLeMeta & 0xff);
     event[4] = uint8_t(kOpVendorLeMeta >> 8);
     event[5] = status;
+    if (matched)
+        *matched = true;
     return 6;
 }
 

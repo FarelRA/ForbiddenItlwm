@@ -138,7 +138,7 @@ On the stick (or your EFI, if you moved it there):
 1. Remove `ForbiddenItlwm.kext` and `BTLEAdvFixup.kext`, and their `Kernel` → `Add` entries.
 2. Put `AirportItlwm.kext` back.
 3. Put your Bluetooth setup back as it was, for example re-enable `IntelBTPatcher.kext` if you used it: BTLEAdvFixup took over its fixes.
-4. Remove the `-itlawdl*`, `itlawdl*`, `itlsched*`, `-itlsched*`, `itlsim*`, `-itlsim*`, `-itlwm*`, `itlwm_*`, `-itllog`, `-itlmccprobe`, `-itlnopeercachereq`, `-itlslotdiag`, `-itlscandiag`, `-itlrxloss` and `-btleadv*` boot flags.
+4. Remove every boot flag that starts with `-itl`, `itl` or `-btle` (for example `-itlawdlmultipeer`, `itlawdlsched=1`, `itlwm_cc=`, `-itlrxdiag`, `-btleadv`, `-btlenoscan`).
 5. Reboot.
 
 The driver writes nothing to disk. BTLEAdvFixup patches `bluetoothd` in memory only.

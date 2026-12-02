@@ -86,16 +86,15 @@ for path in binaries:
             '%s: %s sub-op %d not written' % (path, n, SUBOP[n])
         assert b'\xbf\xe9\x00\x00\x00' in body, '%s: %s does not send vendor id 0xe9' % (path, n)
     assert slots[1] == slots[0] + 8 and slots[2] == slots[0] + 16, 'slots not add/remove/clear in a row'
-    if matched[0] == '2671':
-        vf, vr = table('irkVscFind2671'), table('irkVscReplace2671')
-        assert len(vf) == len(vr) == 40
-        assert 'BTLEADV_IRK(irkVscFind2671, irkVscReplace2671)' in source
-        nvf, nvr = binary.count(vf), binary.count(vr)
-        if nvf == 0 and nvr == 1:
-            binary = binary.replace(vr, vf)
-            nvf = 1
-        assert nvf == 1, '%s: irkVscFind2671 matched %d times' % (path, nvf)
-        vsite = binary.index(vf)
-        assert vsite // 4096 == (vsite + len(vf) - 1) // 4096, 'irkVsc pattern crosses a page'
-        assert vr[7:13] == b'\x75\x14\x90\x90\x90\x90' and vr[-4:] == b'\x00\x01\x01\x01'
+    vf, vr = table('irkVscFind2671'), table('irkVscReplace2671')
+    assert len(vf) == len(vr) == 40
+    assert 'BTLEADV_IRK(irkVscFind2671, irkVscReplace2671)' in source
+    nvf, nvr = binary.count(vf), binary.count(vr)
+    if nvf == 0 and nvr == 1:
+        binary = binary.replace(vr, vf)
+        nvf = 1
+    assert nvf == 1, '%s: irkVscFind2671 matched %d times' % (path, nvf)
+    vsite = binary.index(vf)
+    assert vsite // 4096 == (vsite + len(vf) - 1) // 4096, 'irkVsc pattern crosses a page'
+    assert vr[7:13] == b'\x75\x14\x90\x90\x90\x90' and vr[-4:] == b'\x00\x01\x01\x01'
     print('BTLEAdvFixup irkList patterns (%s set): passed against %s (no controller test)' % (matched[0], path))

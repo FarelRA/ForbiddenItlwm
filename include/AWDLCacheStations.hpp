@@ -105,12 +105,20 @@ struct CacheStations {
         }
     }
 
-    // A station was just added for `slot` (by any path): it counts as cached if macOS asked for it.
-    void claim(PeerSlot &slot) {
+    // A station is about to be added for `slot` (its address is set and `adding` is on): it starts with no cache state
+    // of its own. The add command sleeps with the work loop released, and macOS's adds and deletes for the peer that
+    // land meanwhile find the slot (ownedSlot) and are kept.
+    static void begin(PeerSlot &slot) {
         slot.uncachedUS = 0;
         slot.macCached = false;
+    }
+
+    // The station was added: it counts as cached if macOS asked for it before the add began. What cached() and
+    // uncached() recorded while the add was in flight stays.
+    void claim(PeerSlot &slot) {
         if (Want *w = findWant(slot.addr)) {
             slot.macCached = true;
+            slot.uncachedUS = 0;
             w->used = false;
         }
     }
@@ -129,9 +137,13 @@ struct CacheStations {
         return now >= s.uncachedUS && now - s.uncachedUS >= kGraceUS;
     }
 
-    // The oldest wanted peer still without a station, after dropping expired wants and those that got a station
-    // meanwhile. Null when none.
-    Want *next(PeerSlot *slots, unsigned count, uint64_t now) {
+    // The oldest wanted peer still without a station that `ready` accepts (the driver: heard recently), after dropping
+    // expired wants and those that got a station meanwhile. A peer `ready` refuses is skipped, not dropped, so it
+    // doesn't hold back newer ones until it expires. Null when none.
+    template <typename Ready>
+    Want *next(PeerSlot *slots, unsigned count, uint64_t now, Ready ready) {
+        if (!now)
+            now = 1;   // wants are stamped with at least 1
         Want *best = nullptr;
         for (auto &w : wants) {
             if (!w.used)
@@ -147,10 +159,15 @@ struct CacheStations {
                 w.used = false;
                 continue;
             }
+            if (!ready(w.addr))
+                continue;
             if (!best || w.sinceUS < best->sinceUS)
                 best = &w;
         }
         return best;
+    }
+    Want *next(PeerSlot *slots, unsigned count, uint64_t now) {
+        return next(slots, count, now, [](const uint8_t *) { return true; });
     }
 };
 

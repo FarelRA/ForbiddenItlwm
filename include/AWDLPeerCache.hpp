@@ -141,7 +141,7 @@ struct PeerCacheRequests {
                 p->askedUS = 0;
                 p->rxGivenUS = p->txGivenUS = 0;
             }
-            if (p->cached || (p->askedUS && nowUS - p->askedUS < kAskIntervalUS) || n >= max)
+            if (p->cached || (p->askedUS && nowUS >= p->askedUS && nowUS - p->askedUS < kAskIntervalUS) || n >= max)
                 continue;
             p->askedUS = nowUS ? nowUS : 1;
             memcpy(out[n++], mac, 6);

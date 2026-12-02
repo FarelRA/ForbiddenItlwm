@@ -32,7 +32,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --last) MODE=show; LAST="${2:-1h}"; shift 2 ;;
         --csv) CSV="${2:-}"; shift 2 ;;
-        -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
         *) echo "Unknown option: $1 (try --help)"; exit 1 ;;
     esac
 done
@@ -208,12 +208,14 @@ NR == 1 { start_reading = run("peer_traffic") }
         printf "%s  Hackintosh -> %s  %s  %.1f MB at %s MB/s via %s\n", ts, kind (slot >= 0 ? " (slot " slot ")" : ""), (ok == "true" ? "OK    " : "FAILED"), tx_size / 1000000, mb(bps), (tx_transport == "" ? "?" : tx_transport)
         printf "                         connect: HELLO %s ms, ASK %s ms (includes the %s accepting); data about %.1f s; total %s\n", (tx_hello == "" ? "?" : tx_hello), (tx_ask == "" ? "?" : tx_ask), kind, data, (total < 0 ? "? (started before this script)" : sprintf("%.1f s", total))
         sl = slotline(slot)
-        if (csv != "") printf "%s,hackintosh_to_device,%s,%s,%s,%s,%.1f,%.1f,%s,%s,%s,%s,%s\n", ts, tx_size, mb(bps), tx_hello, tx_ask, data, (total < 0 ? 0 : total), tx_transport, kind, (slot < 0 ? "" : slot), slot_on, wifi_now >> csv
+        # The device column is quoted: model codes have a comma (iPhone12,1).
+        if (csv != "") printf "%s,hackintosh_to_device,%s,%s,%s,%s,%.1f,%.1f,%s,\"%s\",%s,%s,%s\n", ts, tx_size, mb(bps), tx_hello, tx_ask, data, (total < 0 ? 0 : total), tx_transport, kind, (slot < 0 ? "" : slot), slot_on, wifi_now >> csv
         tx_start = tx_end = 0; tx_size = ""; tx_kind = ""; tx_before = ""; tx_model = ""; tx_excl = ""
         # A send still running keeps its own reading, and skips the slot of the send that just ended.
         if (slot >= 0) for (id in send_before) send_excl[id] = (id in send_excl ? send_excl[id] : " ") slot " "
     } else {
-        slot = busiest(rx_before, after, "rx", rx_excl, "")
+        # A receive already running when the script started has no connection of its own here.
+        slot = busiest((rx_before == "" ? start_reading : rx_before), after, "rx", rx_excl, "")
         kind = (slot >= 0 && (slot in slot_kind)) ? slot_kind[slot] : "device"
         bucket = field("totalBytesBucket")
         conn = (rx_conn && rx_ask >= rx_conn) ? rx_ask - rx_conn : -1
@@ -221,7 +223,7 @@ NR == 1 { start_reading = run("peer_traffic") }
         printf "%s  %s -> Hackintosh  %s  up to %s at %s MB/s\n", ts, kind (slot >= 0 ? " (slot " slot ")" : ""), (ok == "true" ? "OK    " : "FAILED"), bucket, mb(bps)
         printf "                         connect: first connection to ASK %s ms; ASK to end of data %s\n", (conn < 0 ? "?" : conn), (rx_ask ? sprintf("%.1f s", data) : "?")
         sl = slotline(slot)
-        if (csv != "") printf "%s,device_to_hackintosh,%s,%s,%s,,%.1f,,awdl,%s,%s,%s,%s\n", ts, bucket, mb(bps), (conn < 0 ? "" : conn), data, kind, (slot < 0 ? "" : slot), slot_on, wifi_now >> csv
+        if (csv != "") printf "%s,device_to_hackintosh,%s,%s,%s,,%.1f,,awdl,\"%s\",%s,%s,%s\n", ts, bucket, mb(bps), (conn < 0 ? "" : conn), data, kind, (slot < 0 ? "" : slot), slot_on, wifi_now >> csv
         rx_ble = rx_conn = rx_ask = rx_end = 0; rx_new = 1
         if (slot >= 0) rx_excl = (rx_excl == "" ? " " : rx_excl) slot " "
     }

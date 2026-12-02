@@ -60,13 +60,18 @@ int main() {
 
     // The marker's completion (Read Local Version, 12 parameter bytes) becomes 0xFCE9's, num packets kept.
     uint8_t ev[14] = {0x0e, 12, 0x01, 0x01, 0x10, 0x00, 0x0c, 0x34, 0x12, 0x0c, 0x02, 0x00, 0x78, 0x56};
-    size_t n = rewriteIrkMarker(ev, sizeof(ev), 0x00);
-    assert(n == 6 && ev[0] == 0x0e && ev[1] == 4 && ev[2] == 0x01 && ev[3] == 0xe9 && ev[4] == 0xfc && ev[5] == 0x00);
+    bool matched = false;
+    size_t n = rewriteIrkMarker(ev, sizeof(ev), 0x00, &matched);
+    assert(matched && n == 6 && ev[0] == 0x0e && ev[1] == 4 && ev[2] == 0x01 && ev[3] == 0xe9 && ev[4] == 0xfc && ev[5] == 0x00);
     uint8_t ev2[14] = {0x0e, 12, 0x01, 0x01, 0x10, 0x00};
-    assert(rewriteIrkMarker(ev2, sizeof(ev2), 0x1f) == 6 && ev2[5] == 0x1f);
+    assert(rewriteIrkMarker(ev2, sizeof(ev2), 0x1f, &matched) == 6 && matched && ev2[5] == 0x1f);
+    // A 6-byte error completion for 0x1001 keeps length 6, but must still report matched = true and rewrite opcode/status.
+    uint8_t evShortErr[6] = {0x0e, 4, 0x01, 0x01, 0x10, 0x0c};
+    assert(rewriteIrkMarker(evShortErr, sizeof(evShortErr), 0x00, &matched) == 6 && matched &&
+           evShortErr[3] == 0xe9 && evShortErr[4] == 0xfc && evShortErr[5] == 0x00);
     // Anything else is left alone.
     uint8_t other[6] = {0x0e, 4, 0x01, 0x27, 0x20, 0x00};
-    assert(rewriteIrkMarker(other, sizeof(other), 0) == 6 && other[3] == 0x27);
+    assert(rewriteIrkMarker(other, sizeof(other), 0, &matched) == 6 && !matched && other[3] == 0x27);
     uint8_t status[7] = {0x0f, 4, 0x00, 0x01, 0x01, 0x10, 0};      // Command Status, not Complete
     assert(rewriteIrkMarker(status, sizeof(status), 0) == 7 && status[0] == 0x0f);
     uint8_t tiny[5] = {0x0e, 3, 1, 0x01, 0x10};

@@ -507,12 +507,14 @@ void ItlAWDLInterface::runPeerCache()
         reportDataPathEvents(kPeerCacheControlEvent, control, sizeof(control), false);
         changed = true;
     }
-    if (peerCacheAsk) {
+    {
         ItlAWDL::DataPeer peers[ItlAWDL::PeerCacheRequests::kPeers];
         uint8_t due[ItlAWDL::PeerCacheRequests::kPeers][6];
         uint64_t nowUS = 0;
         const unsigned n = itlAWDLDataPeers(peers, ItlAWDL::PeerCacheRequests::kPeers, 2000000, &nowUS);
-        const unsigned d = peerCache.due(peers, n, nowUS, due, ItlAWDL::PeerCacheRequests::kPeers);
+        // -itlnopeercachereq stops only the driver's own cache requests (none due): the peers are still tracked, and
+        // their activity times below still go to IO80211.
+        const unsigned d = peerCache.due(peers, n, nowUS, due, peerCacheAsk ? ItlAWDL::PeerCacheRequests::kPeers : 0);
         for (unsigned i = 0; i < d; ++i) {
             // IO80211VirtualInterface::cachePeer: addPeerToFWCache with IO80211's own checks; the second argument
             // comes back 1 when the peer was cached already.
@@ -2570,7 +2572,8 @@ void AirportItlwm::reportInfraTraffic()
     (void)allOut;
     (void)allByOut;
     // TX: the unicast packets queued since the last feed, each under its traffic class's access category.
-    int pkOut = 0, byOut = 0;
+    // 64-bit: each access category's count is clamped to INT_MAX, and four of them can add up past it.
+    int64_t pkOut = 0, byOut = 0;
     for (unsigned ac = 0; ac < 4; ++ac) {
         pkOut += acPk[ac];
         byOut += acBy[ac];

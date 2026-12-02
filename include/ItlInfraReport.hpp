@@ -63,15 +63,21 @@ struct Roam {
     bool update(uint32_t starts, const uint8_t *to, bool running, const uint8_t *bss, bool searching, uint64_t now,
                 uint32_t *status)
     {
+        if (!status)
+            return false;
         if (starts != seen) {
             seen = starts;
             pending = true;
             left = false;
             sinceUS = now;
+            // No target known: an all-zero one never matches, so the roam ends as failed or timed out, not as a
+            // success against the previous roam's access point.
             if (to)
                 memcpy(target, to, 6);
+            else
+                memset(target, 0, 6);
         }
-        if (!pending || !status)
+        if (!pending)
             return false;
         if (running && bss && !memcmp(bss, target, 6)) {
             pending = false;

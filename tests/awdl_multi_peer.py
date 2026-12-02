@@ -602,6 +602,56 @@ int main() {
     }
     assert(awdlPeers[1].added);
     ++cases;
+    // The add command sleeps with the work loop released: macOS's add or delete that lands meanwhile is kept, not
+    // overwritten when the station's add finishes (audit H4).
+    {
+        ItlAWDL::CacheStations cs;
+        ItlAWDL::PeerSlot slot{};
+        const uint8_t mac[6] = {0x02, 1, 2, 3, 4, 5};
+        memcpy(slot.addr, mac, 6);
+        ItlAWDL::CacheStations::begin(slot);
+        slot.adding = true;
+        cs.uncached(&slot, 1, mac, 5000000);                               // delete during the add
+        slot.adding = false;
+        slot.added = true;
+        cs.claim(slot);
+        assert(slot.uncachedUS == 5000000 && !slot.macCached);
+        ItlAWDL::PeerSlot slot2{};
+        memcpy(slot2.addr, mac, 6);
+        slot2.uncachedUS = 7;                                              // left over from the slot's last peer
+        ItlAWDL::CacheStations::begin(slot2);
+        slot2.adding = true;
+        cs.cached(&slot2, 1, mac, 6000000);                                // add during the add
+        slot2.adding = false;
+        slot2.added = true;
+        cs.claim(slot2);
+        assert(slot2.macCached && !slot2.uncachedUS && !cs.wanting());
+        // A want from before the add makes the new station cached.
+        ItlAWDL::PeerSlot slot3{};
+        const uint8_t mac3[6] = {0x02, 9, 9, 9, 9, 9};
+        cs.cached(&slot3, 0, mac3, 6000000);
+        memcpy(slot3.addr, mac3, 6);
+        ItlAWDL::CacheStations::begin(slot3);
+        slot3.added = true;
+        cs.claim(slot3);
+        assert(slot3.macCached && !cs.wanting());
+    }
+    ++cases;
+    // A wanted peer not heard yet doesn't hold back a newer one that is (audit M1).
+    {
+        ItlAWDL::CacheStations cs;
+        const uint8_t quiet[6] = {0x02, 0, 0, 0, 0, 1}, heard[6] = {0x02, 0, 0, 0, 0, 2};
+        cs.cached(nullptr, 0, quiet, 1000);
+        cs.cached(nullptr, 0, heard, 2000);
+        ItlAWDL::CacheStations::Want *w = cs.next(nullptr, 0, 3000,
+            [&](const uint8_t *a) { return !memcmp(a, heard, 6); });
+        assert(w && !memcmp(w->addr, heard, 6) && cs.wanting() == 2);     // skipped, not dropped
+        assert(cs.next(nullptr, 0, 3000) && !memcmp(cs.next(nullptr, 0, 3000)->addr, quiet, 6));
+        ItlAWDL::CacheStations early;                                     // a want stamped at uptime 0 isn't
+        early.cached(nullptr, 0, quiet, 0);                                // expired by a pass at uptime 0
+        assert(early.next(nullptr, 0, 0) && early.wanting() == 1);
+    }
+    ++cases;
     printf("PASS %u multi-peer receive and send Block Ack scenarios on the real task steps (host mocks only)\n", cases);
 }
 '''
