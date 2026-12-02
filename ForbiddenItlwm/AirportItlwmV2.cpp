@@ -3674,6 +3674,11 @@ getCARD_CAPABILITIES(OSObject *object,
     cd->capabilities[2] = (1 << (APPLE80211_CAP_WME - 16)) |
         (1 << (APPLE80211_CAP_SHORT_GI_40MHZ - 16)) |
         (1 << (APPLE80211_CAP_SHORT_GI_20MHZ - 16));
+    // IO80211's Apple80211Scan checks byte 9 bit 1 to send SCAN_SSID_LIST
+    // requests (used by airportd for Instant Hotspot) via the unified
+    // APPLE80211_IOC_SCAN_REQ (0x0a) path that WCL's IO80211ScanManager
+    // handles, instead of legacy SCAN_REQ_MULTIPLE (0x56, EOPNOTSUPP on WCL).
+    cd->capabilities[9] |= 0x02;
     // Tahoe WCLDeviceConfiguration::isHeSupported reads byte 17, bit 7.
     // WCL uses this capability together with the BSS HE IE for PHY reporting.
     if (caps & IEEE80211_C_HE)
