@@ -43,7 +43,17 @@ struct PeerCacheRequests {
     static constexpr unsigned kPeers = 12;          // the driver's AWDL peer slots
     static constexpr unsigned kIndications = 16;
     static constexpr uint64_t kAskIntervalUS = 1000000;
-    static constexpr uint32_t kOpAdd = 0, kOpAddIndication = 1, kOpDelete = 2, kOpDeleteIndication = 3;
+    // IO80211's opcodes (25G241 decode of AppleBCMWLANProximityInterface::setPEER_CACHE_CONTROL): 0 add, 6 update (a
+    // cached peer's capabilities or channel sequence changed), 2 delete. Broadcom sends add and update to its
+    // firmware the same way and completes both with indication 1, delete with 3.
+    static constexpr uint32_t kOpAdd = 0, kOpAddIndication = 1, kOpDelete = 2, kOpDeleteIndication = 3, kOpUpdate = 6;
+    // IO80211P2PDataPathManager::getCardCapableMaxPeerCacheSize forces any answer of 9 or more to 8.
+    static constexpr unsigned kIO80211MaxPeers = 8;
+    // What getPEER_CACHE_MAXIMUM_SIZE answers: how many peers the card can hold per-peer state for (Broadcom: its
+    // firmware's awdl_maxpeers), here the usable peer slots, at least 1 and at most IO80211's 8.
+    static unsigned cacheMaximum(unsigned usableSlots) {
+        return usableSlots < 1 ? 1 : (usableSlots > kIO80211MaxPeers ? kIO80211MaxPeers : usableSlots);
+    }
 
     struct Peer {
         uint8_t mac[6];
@@ -142,10 +152,10 @@ struct PeerCacheRequests {
     // a peer) that would never get its indication.
     bool full() const { return head - tail >= kIndications; }
 
-    // A request IO80211 sent (opcode 0 add, 2 delete) and the driver accepted: queue the chip's indication.
+    // A request IO80211 sent (opcode 0 add, 6 update, 2 delete) and the driver accepted: queue the chip's indication.
     // Anything else is not queued. False when the queue is full (the indication is lost, counted).
     bool requested(uint32_t opcode, uint32_t version, const uint8_t *mac) {
-        if (!mac || (opcode != kOpAdd && opcode != kOpDelete))
+        if (!mac || (opcode != kOpAdd && opcode != kOpUpdate && opcode != kOpDelete))
             return false;
         if (full()) {
             ++dropped;
@@ -153,7 +163,7 @@ struct PeerCacheRequests {
         }
         Indication &in = ring[head % kIndications];
         memcpy(in.mac, mac, 6);
-        in.opcode = opcode == kOpAdd ? kOpAddIndication : kOpDeleteIndication;
+        in.opcode = opcode == kOpDelete ? kOpDeleteIndication : kOpAddIndication;
         in.version = version;
         ++head;
         return true;

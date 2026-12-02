@@ -50,6 +50,18 @@ int main() {
         assert(c.requested(PeerCacheRequests::kOpDelete, 7, phone));
         assert(c.next(&in) && in.opcode == PeerCacheRequests::kOpDeleteIndication);
         assert(c.due(peers, 1, 5000001, out, 12) == 1);
+        // An update (opcode 6) completes like an add, with indication 1, and leaves the peer cached.
+        assert(c.requested(PeerCacheRequests::kOpUpdate, 7, phone));
+        assert(c.next(&in) && in.opcode == PeerCacheRequests::kOpAddIndication && !memcmp(in.mac, phone, 6));
+        assert(c.due(peers, 1, 9000000, out, 12) == 0);
+        ++cases;
+    }
+
+    // The maximum peer cache size answered to IO80211: the usable slots, at least 1, at most its 8.
+    {
+        assert(PeerCacheRequests::cacheMaximum(0) == 1 && PeerCacheRequests::cacheMaximum(1) == 1);
+        assert(PeerCacheRequests::cacheMaximum(5) == 5 && PeerCacheRequests::cacheMaximum(8) == 8);
+        assert(PeerCacheRequests::cacheMaximum(11) == 8 && PeerCacheRequests::cacheMaximum(12) == 8);
         ++cases;
     }
 

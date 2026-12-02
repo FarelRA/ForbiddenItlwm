@@ -374,7 +374,7 @@ IOReturn ItlAWDLInterface::setAWDL_PEER_TRAFFIC_REGISTRATION(apple80211_awdl_pee
 // cached (_currentPeerCacheSize, the "CPC"/"Cached peer count" in its log) for an add; with
 // the old "unsupported" answer the count stays 0 and the AWDL schedule keeps choosing the
 // No-Cached-Peers states. The request is a 464-byte buffer IO80211 allocates: version at +0,
-// opcode at +4 (0 add, 2 delete; 1 and 3 are firmware indications going the other way),
+// opcode at +4 (0 add, 6 update, 2 delete; 1 and 3 are firmware indications going the other way),
 // peer address at +8. Intel firmware has no such cache, so the driver acknowledges and, as the chip
 // does, answers with the indication (AWDLPeerCache.hpp, posted from runPeerCache): IO80211 lowers the count
 // only on the delete indication. (An earlier note here said it couldn't reach IO80211 on awdl0; the 26.7.2
@@ -392,7 +392,8 @@ IOReturn ItlAWDLInterface::setPEER_CACHE_CONTROL(apple80211_peer_cache_control *
     memcpy(&version, raw, sizeof(version));
     memcpy(&opcode, raw + 4, sizeof(opcode));
     IOReturn result = kIOReturnSuccess;
-    if (opcode != 0 && opcode != 2) {
+    if (opcode != ItlAWDL::PeerCacheRequests::kOpAdd && opcode != ItlAWDL::PeerCacheRequests::kOpUpdate &&
+        opcode != ItlAWDL::PeerCacheRequests::kOpDelete) {
         peerCacheOther++;
         result = kIOReturnUnsupported;
     } else if (!peerCache.requested(opcode, version, raw + 8)) {
@@ -400,8 +401,10 @@ IOReturn ItlAWDLInterface::setPEER_CACHE_CONTROL(apple80211_peer_cache_control *
         // an add that would never be confirmed (counted as lost).
         peerCacheRefused++;
         result = kIOReturnNoResources;
-    } else if (opcode == 0) {
+    } else if (opcode == ItlAWDL::PeerCacheRequests::kOpAdd) {
         peerCacheAdds++;
+    } else if (opcode == ItlAWDL::PeerCacheRequests::kOpUpdate) {
+        peerCacheUpdates++;
     } else {
         peerCacheDeletes++;
     }
@@ -418,13 +421,29 @@ IOReturn ItlAWDLInterface::setPEER_CACHE_CONTROL(apple80211_peer_cache_control *
 void ItlAWDLInterface::publishPeerCache()
 {
     char text[256];
-    snprintf(text, sizeof(text), "adds %u deletes %u other %u refused %u; last op %u ver %u peer ..:%02x:%02x; "
+    snprintf(text, sizeof(text), "adds %u updates %u deletes %u other %u refused %u; last op %u ver %u peer ..:%02x:%02x; "
              "asked %u already cached %u, indications posted %u lost %u; activity rx %u tx %u%s",
-             peerCacheAdds, peerCacheDeletes, peerCacheOther, peerCacheRefused, peerCacheLastOp, peerCacheLastVersion,
+             peerCacheAdds, peerCacheUpdates, peerCacheDeletes, peerCacheOther, peerCacheRefused, peerCacheLastOp, peerCacheLastVersion,
              peerCacheLastPeer[0], peerCacheLastPeer[1], peerCache.asks, peerCache.alreadyCached, peerCache.posted,
              peerCache.dropped, peerCache.rxGiven, peerCache.txGiven,
              peerCacheAsk ? "" : " (not asking: -itlnopeercachereq)");
     setProperty("ITLAWDLPeerCache", text);
+}
+
+// How many peers IO80211 may keep in its peer cache for this card (IO80211P2PDataPathManager::configureP2PPeerCacheSize).
+// Broadcom answers its firmware's awdl_maxpeers; here it's the peers that get their own firmware station, at most 8
+// (itlAWDLPeerCacheMaximum). Refused like the cache control itself while AWDL isn't accepted, which leaves IO80211's
+// default of 8.
+extern unsigned itlAWDLPeerCacheMaximum();
+IOReturn ItlAWDLInterface::getPEER_CACHE_MAXIMUM_SIZE(apple80211_peer_cache_maximum_size *data)
+{
+    if (!nativeState.accept || !peerCacheAccept)
+        return unsupported("getPEER_CACHE_MAXIMUM_SIZE");
+    if (!data)
+        return kIOReturnBadArgument;
+    data->version = APPLE80211_VERSION;
+    data->max_peers = itlAWDLPeerCacheMaximum();
+    return kIOReturnSuccess;
 }
 
 // AWDLPeerCache.hpp. The indications first, so an add IO80211 sent last time is completed before the next ask.

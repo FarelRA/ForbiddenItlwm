@@ -166,6 +166,8 @@ static bool awdlCoexMultiPeer;
 // devices there would. awdlFirstPeerSlot() is 0 without the flag.
 static unsigned awdlSimSlotSkip;
 static unsigned awdlPeerSlotsUsable = 1;
+// The firmware's station count (IWX_UCODE_TLV_FW_NUM_STATIONS; 0 = not given), for itlAWDLPeerCacheMaximum.
+static unsigned awdlFirmwareStations;
 static unsigned awdlFirstPeerSlot() { return ItlAWDL::firstSkippedSlots(awdlSimSlotSkip, awdlPeerSlotsUsable); }
 static uint32_t awdlPeerSlotAdds, awdlPeerSlotRemoves, awdlPeerSlotFailures, awdlPeerSlotFull;
 // -itlawdlstatest (test only, off by default): once per boot, with the listener up and no further slot in use, add
@@ -2795,6 +2797,7 @@ iwx_read_firmware(struct iwx_softc *sc)
                     err = EINVAL;
                     goto parse_out;
                 }
+                awdlFirmwareStations = unsigned(sc->sc_capa_num_stations);
                 break;
                 
                 /* undocumented TLVs found in iwx-cc-a0-48 image */
@@ -9077,6 +9080,13 @@ bool itlAWDLDataCounts(uint32_t *rxPkts, uint32_t *txPkts)
     *rxPkts = awdlCoexAwdlData;
     *txPkts = awdlCoexDataTx;
     return true;
+}
+
+// AirportItlwmV2.cpp's getPEER_CACHE_MAXIMUM_SIZE: how many peers get their own firmware station (one without
+// -itlawdlmultipeer), at most IO80211's 8. Known from the firmware file, before the listener starts.
+unsigned itlAWDLPeerCacheMaximum()
+{
+    return ItlAWDL::PeerCacheRequests::cacheMaximum(ItlAWDL::usablePeerSlots(awdlCoexMultiPeer, awdlFirmwareStations));
 }
 
 // AirportItlwmV2.cpp, -itlpeercache (AWDLPeerCache.hpp): the AWDL peers that data went to or came from within
