@@ -864,10 +864,16 @@ static uint8_t awdlSlotRunChannel, awdlSlotRunFlags;
 static uint64_t awdlSlotNextPublishUS;
 // -itlawdlframedump (opt-in only, never auto-enabled by itlawdlsched=3): our last built AWDL sync frames and the
 // last heard ones, raw, in the registry (AWDLFrameDump.hpp).
+// The rings and the publish buffer take about 217 KB, so they are allocated in iwx_attach only with the flag (they
+// were static, kept in memory on every boot, before beta.2), and awdlFrameDump is set only once they exist.
 static bool awdlFrameDump;
-static ItlAWDL::FrameDumpTx awdlFrameDumpTx;   // every frame we build, whole (AWDLFrameDump.hpp)
-static ItlAWDL::FrameDump awdlFrameDumpRx;
-static ItlAWDL::FrameDumpBad awdlFrameDumpBad; // our frames that failed frameTlvProblem
+struct AwdlFrameDumpStore {
+    ItlAWDL::FrameDumpTx tx;   // every frame we build, whole (AWDLFrameDump.hpp)
+    ItlAWDL::FrameDump rx;
+    ItlAWDL::FrameDumpBad bad; // our frames that failed frameTlvProblem
+    uint8_t buffer[ItlAWDL::kFrameDumpTxEntries * (ItlAWDL::kFrameDumpHeader + ItlAWDL::kFrameDumpTxBytes)];
+};
+static AwdlFrameDumpStore *awdlFrameDumpStore;
 static uint32_t awdlFrameBad, awdlFrameBadReason[5];
 static uint64_t awdlFrameDumpNextPublishUS;
 // AirportItlwmV2.cpp's sync frame builder: a frame it built. Stamped with awdlUptimeUS, the clock the heard frames
@@ -877,33 +883,34 @@ void itlAWDLFrameDumpTx(const uint8_t *frame, size_t length, uint64_t)
     if (!awdlFrameDump || !ItlAWDL::frameDumpIsSync(frame, length))
         return;
     const uint64_t now = awdlUptimeUS();
-    (void)ItlAWDL::frameDumpNote(awdlFrameDumpTx, now, frame, length, 0, 0);
+    (void)ItlAWDL::frameDumpNote(awdlFrameDumpStore->tx, now, frame, length, 0, 0);
     const unsigned problem = ItlAWDL::frameTlvProblem(frame, length);
     if (problem) {
         ++awdlFrameBad;
         ++awdlFrameBadReason[problem < 5 ? problem : 0];
-        (void)ItlAWDL::frameDumpNote(awdlFrameDumpBad, now, frame, length, 0, 0);
+        (void)ItlAWDL::frameDumpNote(awdlFrameDumpStore->bad, now, frame, length, 0, 0);
     }
 }
 static void awdlFrameDumpPublish()
 {
     IORegistryEntry *root = IORegistryEntry::getRegistryRoot();
-    if (!root)
+    if (!root || !awdlFrameDumpStore)
         return;
-    static uint8_t buffer[ItlAWDL::kFrameDumpTxEntries * (ItlAWDL::kFrameDumpHeader + ItlAWDL::kFrameDumpTxBytes)];
-    size_t length = ItlAWDL::frameDumpSerialize(awdlFrameDumpTx, buffer, sizeof(buffer));
+    AwdlFrameDumpStore &d = *awdlFrameDumpStore;
+    uint8_t *const buffer = d.buffer;
+    size_t length = ItlAWDL::frameDumpSerialize(d.tx, buffer, sizeof(d.buffer));
     if (length)
         root->setProperty("ITLAWDLFrameDumpTx", buffer, unsigned(length));
-    length = ItlAWDL::frameDumpSerialize(awdlFrameDumpRx, buffer, sizeof(buffer));
+    length = ItlAWDL::frameDumpSerialize(d.rx, buffer, sizeof(d.buffer));
     if (length)
         root->setProperty("ITLAWDLFrameDumpRx", buffer, unsigned(length));
-    length = ItlAWDL::frameDumpSerialize(awdlFrameDumpBad, buffer, sizeof(buffer));
+    length = ItlAWDL::frameDumpSerialize(d.bad, buffer, sizeof(d.buffer));
     if (length)
         root->setProperty("ITLAWDLFrameDumpBad", buffer, unsigned(length));
     char text[200];
     snprintf(text, sizeof(text), "on; built kept %u skipped %u; heard kept %u skipped %u; bad TLV structure %u "
-             "(past end %u, left over %u, repeated %u, sequence length %u)", awdlFrameDumpTx.next,
-             awdlFrameDumpTx.skipped, awdlFrameDumpRx.next, awdlFrameDumpRx.skipped, awdlFrameBad,
+             "(past end %u, left over %u, repeated %u, sequence length %u)", d.tx.next,
+             d.tx.skipped, d.rx.next, d.rx.skipped, awdlFrameBad,
              awdlFrameBadReason[1], awdlFrameBadReason[2], awdlFrameBadReason[3], awdlFrameBadReason[4]);
     root->setProperty("ITLAWDLFrameDump", text);
 }
@@ -12097,7 +12104,7 @@ iwx_rx_frame(struct iwx_softc *sc, mbuf_t m, int chanidx,
                 uint8_t dumpCopy[ItlAWDL::kFrameDumpBytes];
                 const size_t dumpLength = mbuf_len(m) < sizeof(dumpCopy) ? mbuf_len(m) : sizeof(dumpCopy);
                 if (!mbuf_copydata(m, 0, dumpLength, dumpCopy) && ItlAWDL::frameDumpIsSync(dumpCopy, dumpLength))
-                    (void)ItlAWDL::frameDumpNote(awdlFrameDumpRx, awdlUptimeUS(), dumpCopy, mbuf_len(m),
+                    (void)ItlAWDL::frameDumpNote(awdlFrameDumpStore->rx, awdlUptimeUS(), dumpCopy, mbuf_len(m),
                                                  chanValid ? uint8_t(chanidx) : 0);
             }
             if (awdlSlotDiag && chanValid && unsigned(chanidx) == awdlCoexChannel)
@@ -26468,7 +26475,13 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         awdlCoexGate = !PE_parse_boot_argn("-itlawdlcoexnogate", &dummy, sizeof(dummy));
         awdlRxLoss = itlResFlag("-itlrxloss", kItlResDiag);
         awdlSlotDiag = itlResFlag("-itlslotdiag", kItlResDiag);
-        awdlFrameDump = itlResFlag("-itlawdlframedump", 0);
+        const bool frameDumpWanted = itlResFlag("-itlawdlframedump", 0);
+        if (frameDumpWanted && !awdlFrameDumpStore) {   // kept for the driver's lifetime once made
+            awdlFrameDumpStore = static_cast<AwdlFrameDumpStore *>(IOMalloc(sizeof(AwdlFrameDumpStore)));
+            if (awdlFrameDumpStore)
+                memset(awdlFrameDumpStore, 0, sizeof(AwdlFrameDumpStore));
+        }
+        awdlFrameDump = frameDumpWanted && awdlFrameDumpStore;
         awdlMcastAw = itlResFlag("-itlawdlmcastaw", kItlResWork);
         awdlMcastRepeat = awdlMcastAw && itlResFlag("-itlawdlmcastrepeat", kItlResWork);
         awdlCoexAssumeZero = !PE_parse_boot_argn("-itlawdlcoexcalwait", &dummy, sizeof(dummy));

@@ -170,4 +170,6 @@ a=s.index('iwx_rx_mpdu_mq(struct');b=s.index("\nvoid ItlIwx::",a);assert hashlib
 # -itlpeercache, first contact: the same unicast data also records its time on the peer's heard entry
 # (awdlCoexPeerData), so a peer without a station is cached too (two added lines; every receive check and the
 # hand-off are unchanged).
-a=s.index('iwx_rx_frame(struct');b=s.index("\nvoid ItlIwx::",a);assert hashlib.sha256(s[a:b].encode()).hexdigest()=='3fa7da705b8b1c2fbb93c417250c24726719ab9e47c7847e3f051ab71944c981'
+# -itlawdlframedump: the heard-frame ring is reached through the allocated store (awdlFrameDumpStore->rx), made
+# only with the flag (one line changed; every receive check and the hand-off are unchanged).
+a=s.index('iwx_rx_frame(struct');b=s.index("\nvoid ItlIwx::",a);assert hashlib.sha256(s[a:b].encode()).hexdigest()=='add62d4263f1ef8b4638d883fc273efa148ab4cdda6c994a101462aadafa674f'

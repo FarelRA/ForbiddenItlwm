@@ -15,6 +15,7 @@
 **Diagnostics (read-only)**
 - `-itlawdlframedump` keeps every sync frame the Mac builds whole (the last 64), checks each one's TLV structure (`ITLAWDLFrameDumpBad`), and `tools/compat/awdl_frame_capture.py` saves them for minutes.
 - `tools/compat/airdrop_measure.sh` shows a device's model code (for example `iPhone12,1`) when macOS logs it, which it does for devices on your own Apple Account, and finds the driver slot of transfers that overlap, of the second of two receives at once, and of a send that began before the script.
+- `-itlawdlframedump`'s buffers (about 217 KB) are now allocated only when the flag is on; before, every boot kept them in memory.
 
 **Docs**
 - Troubleshooting: AirDrop with VPN or proxy apps in TUN mode such as Clash Verge ([#114](https://github.com/retropineaple/ForbiddenItlwm/issues/114)), and how to keep link-local traffic out of the tunnel.
