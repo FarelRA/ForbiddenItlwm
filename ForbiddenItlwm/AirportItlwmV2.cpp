@@ -8,6 +8,9 @@
 
 #include "ItlCountedCopy.hpp"
 #include "AirportItlwmV2.hpp"
+#ifdef AIRPORT_WCL
+#include <IOKit/pwr_mgt/RootDomain.h>
+#endif
 #include <AWDLElection.hpp>
 
 // Build marker shown as ItlwmAWDLInterfaceBuild; tools/build.py sets it per macOS target.
@@ -2651,6 +2654,12 @@ bool AirportItlwm::init(OSDictionary *properties)
     awdlSyncEnable = true;
     fAWDLInterface = nullptr;
     int awdlBootValue = 0;
+#ifdef AIRPORT_WCL
+    int wakeArg = 0;
+    lidWakeEnabled = PE_parse_boot_argn("-itlwmlidwake", &wakeArg, sizeof(wakeArg));
+    if (lidWakeEnabled)
+        setProperty("ItlwmLidWakeState", "enabled");
+#endif
     // AirDrop only starts on a macOS build whose Wi-Fi stack was verified (AWDLBuildGuard.cpp).
     awdlInterfaceTest = itlAWDLBuildAllowed() && itlAWDLFlag("-itlawdliface");
     setProperty("ItlwmAWDLBuildCheck", itlAWDLBuildStatus());
@@ -3851,6 +3860,10 @@ setPOWER(OSObject *object,
     if (pd->num_radios > 0) {
         bool isRunning = (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & IFF_RUNNING) != 0;
         if (pd->power_state[0] == 0) {
+            if (lidWakeEnabled) {
+                power_state = 0; // An off request wins even while firmware startup releases the gate.
+                __atomic_add_fetch(&radioOffGeneration, 1U, __ATOMIC_RELEASE);
+            }
             fHalService->get80211Controller()->ic_wcl_mac_reconfig = false;
             enableAwaitingPowerOn = false;
             changePowerStateToPriv(kPowerStateOff);
@@ -4128,15 +4141,104 @@ void AirportItlwm::setPowerStateOff()
 {
     XYLog("%s\n", __FUNCTION__);
     pmPowerState = kPowerStateOff;
+#ifdef AIRPORT_WCL
+    if (lidWakeEnabled) {
+        sleepRadioGeneration = __atomic_load_n(&radioOffGeneration, __ATOMIC_ACQUIRE);
+        lidRadioWasUp = power_state && fHalService &&
+            (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & IFF_UP);
+        setProperty("ItlwmLidWakeState", lidRadioWasUp ? "radio up before sleep" : "radio down before sleep");
+        lidWakeAvailability(false);
+    }
+#endif
     enableAwaitingPowerOn = false;
     disableAdapter(bsdInterface);
     pmPolicyMaker->acknowledgeSetPowerState();
 }
 
+#ifdef AIRPORT_WCL
+// Only restore after a clamshell sleep when the lid is actually back open. A
+// maintenance wake with the lid shut (or missing PM information) stays on the normal path.
+static bool wokeFromClamshell()
+{
+    auto *root = IOService::getPMRootDomain();
+    if (!root) return false;
+    auto *reason = root->copyProperty(kRootDomainSleepReasonKey);
+    auto *text = OSDynamicCast(OSString, reason);
+    bool clamshell = text && text->isEqualTo(kIOPMClamshellSleepKey);
+    if (reason) reason->release();
+    if (!clamshell) return false;
+    auto *lid = root->copyProperty(kAppleClamshellStateKey);
+    bool open = lid == kOSBooleanFalse;
+    if (lid) lid->release();
+    return open;
+}
+
+void AirportItlwm::lidWakeAvailability(bool ready)
+{
+    if (!lidWakeEnabled) return;
+    lidFirmwareReady = ready && pmPowerState == kPowerStateOn;
+    if (lidWakeWaiting) {
+        lidWakeWaiting = false;
+        getCommandGate()->commandWakeup(&lidWakeWaiting);
+    }
+}
+
+void AirportItlwm::restoreLidRadio()
+{
+    const bool wasUp = lidRadioWasUp;
+    const uint32_t generation = sleepRadioGeneration;
+    lidRadioWasUp = false;
+    if (!wasUp) return;
+    if (!power_state || generation != __atomic_load_n(&radioOffGeneration, __ATOMIC_ACQUIRE)) {
+        setProperty("ItlwmLidWakeState", "radio request changed");
+        return;
+    }
+    if (!bsdInterface || !fHalService || !watchdogTimer || isInactive() ||
+        !getWorkQueue() || !getWorkQueue()->inGate()) {
+        setProperty("ItlwmLidWakeState", "resume path unavailable");
+        return;
+    }
+    if (!wokeFromClamshell()) {
+        setProperty("ItlwmLidWakeState", "not an open-lid resume");
+        return;
+    }
+    if (lidFirmwareReady) {
+        setProperty("ItlwmLidWakeState", "already ready");
+        return;
+    }
+
+    // setPowerState promises IOPM an ack within five seconds. The HAL starts
+    // firmware on its own task queue; release the gate while waiting at most one second.
+    AbsoluteTime deadline;
+    clock_interval_to_deadline(1000, kMillisecondScale, reinterpret_cast<uint64_t *>(&deadline));
+    lidWakeWaiting = true;
+    const IOReturn start = enableAdapter(bsdInterface);
+    if (start == kIOReturnSuccess)
+        enableAwaitingPowerOn = false; // Satisfies an enable deferred by #38 as well.
+    while (start == kIOReturnSuccess && lidWakeWaiting && power_state &&
+           generation == __atomic_load_n(&radioOffGeneration, __ATOMIC_ACQUIRE)) {
+        if (getCommandGate()->commandSleep(&lidWakeWaiting, deadline, THREAD_UNINT) != THREAD_AWAKENED)
+            break;
+    }
+    lidWakeWaiting = false;
+    const bool cancelled = generation != __atomic_load_n(&radioOffGeneration, __ATOMIC_ACQUIRE);
+    if (cancelled && !power_state && fHalService &&
+        (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & IFF_UP))
+        disableAdapter(bsdInterface);
+    setProperty("ItlwmLidWakeState", cancelled ? "radio request changed" :
+        start != kIOReturnSuccess ? "start failed" :
+        lidFirmwareReady ? "ready before PM ack" : "no ready event before PM ack");
+}
+#endif
+
 void AirportItlwm::setPowerStateOn()
 {
     XYLog("%s\n", __FUNCTION__);
     pmPowerState = kPowerStateOn;
+#ifdef AIRPORT_WCL
+    if (lidWakeEnabled)
+        restoreLidRadio();
+#endif
     pmPolicyMaker->acknowledgeSetPowerState();
     // Wi-Fi was asked for while the card was still off (#38): start it now that it's powered.
     if (enableAwaitingPowerOn && power_state) {

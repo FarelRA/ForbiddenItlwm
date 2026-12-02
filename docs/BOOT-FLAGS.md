@@ -53,6 +53,10 @@ What each one does:
 | `-itlawdlcoexbatrace` | Records Block Ack events in the I/O Registry for bug reports. Diagnostic only, cheap |
 | `itlawdltxqueue=4096` | Size of the driver's own transmit queue for `awdl0` |
 
+## Wi-Fi after lid wake
+
+`-itlwmlidwake` (off by default, WCL builds): after a clamshell sleep, start a previously enabled Wi-Fi interface as the lid reopens. Give WCL up to one second to receive the firmware’s real availability event before acknowledging the power change. macOS still selects and joins the network. A closed lid, unavailable lid state, or an explicit Wi-Fi-off request keeps the normal power path. `ItlwmLidWakeState` in the I/O Registry reports whether firmware was ready before the acknowledgement.
+
 ## Experimental
 
 **Each flag below says which version added it;** older versions ignore it. They're off by default. Without them the driver uses its tested set, which is the default from 0.7.0-alpha.2 and changes between releases (from 0.7.0-alpha.4 it includes Block Ack refill, for example), so it doesn't behave exactly like any one older release. Add them on top of the tested set to try them, and say in your report that you did.

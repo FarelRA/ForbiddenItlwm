@@ -290,6 +290,16 @@ public:
     // Wi-Fi was asked to start while the card's power was still off (#38); started in setPowerStateOn.
     bool enableAwaitingPowerOn = false;
     uint32_t enableDeferrals = 0;
+#ifdef AIRPORT_WCL
+    bool lidWakeEnabled = false;
+    bool lidRadioWasUp = false;
+    bool lidFirmwareReady = false;
+    bool lidWakeWaiting = false;
+    uint32_t radioOffGeneration = 0; // Explicit Wi-Fi off may arrive outside the PM workloop.
+    uint32_t sleepRadioGeneration = 0;
+    void lidWakeAvailability(bool ready);
+    void restoreLidRadio();
+#endif
     void enableAdapterWhenPowered();
     IOService *pmPolicyMaker = nullptr;
     UInt8 pmPCICapPtr;
