@@ -13,6 +13,7 @@
 
 **Diagnostics (read-only)**
 - `-itlawdlframedump` keeps every sync frame the Mac builds whole (the last 64), checks each one's TLV structure (`ITLAWDLFrameDumpBad`), and `tools/compat/awdl_frame_capture.py` saves them for minutes.
+- `tools/compat/airdrop_measure.sh` shows a device's model code (for example `iPhone12,1`) when macOS logs it, which it does for devices on your own Apple Account, and finds the driver slot of transfers that overlap, of the second of two receives at once, and of a send that began before the script.
 
 **Bluetooth: BTLEAdvFixup 0.9.11**
 - **No boot panic when IntelBTPatcher loads before BTLEAdvFixup** ([#131](https://github.com/retropineaple/ForbiddenItlwm/issues/131)). Both hook the same four USB functions, and Lilu panicked at boot ("previous plugin had short jump type on a multiroute function"). BTLEAdvFixup now checks first and leaves them to IntelBTPatcher, with `BTLEAdvHookRouted` 2 and a line in the system log. Its own Bluetooth command fixes are then off, so disable IntelBTPatcher when you use `-btleadv`, as before; if IntelBTPatcher loads after BTLEAdvFixup, IntelBTPatcher itself still panics. The same check now covers the APFS hook with `keepsyms=1`: when another plugin hooks that function in a way Lilu can't share, BTLEAdvFixup leaves its hook out (`BTLEAdvVerifyHook` 5) instead of panicking.
