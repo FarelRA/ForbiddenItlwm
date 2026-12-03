@@ -18,7 +18,7 @@
 
 - Test from a USB stick with a copy of your EFI, never your only working one.
 - Run the [compatibility checker](#will-it-work-on-my-hackintosh) first.
-- **Before you update macOS, boot once without `-btleadv` and `-btleadvnodupfilter`.** Otherwise an incremental update can fail.
+- **Before you update macOS, boot once without `-btleadv` and its other flags (`-btleadvnodupfilter`, `-btleadvlocalkeys`, `-btleadvirklist`).** Otherwise an incremental update can fail.
 
 ## What works
 
@@ -98,7 +98,7 @@ Please report what you find, working or not, in a [GitHub issue](https://github.
 - **Not working yet:**
   - **Sidecar and Universal Control over Wi-Fi:** the driver doesn't support the traffic registration they need ([#42](https://github.com/retropineaple/ForbiddenItlwm/issues/42)). Sidecar over USB works.
   - **Internet Sharing over Wi-Fi:** the card can't act as an access point ([#28](https://github.com/retropineaple/ForbiddenItlwm/issues/28)). Sharing over Bluetooth or USB works.
-- **Instant Hotspot** (joining the iPhone's hotspot from the Wi-Fi menu) works from 0.7.0-beta.2 on Tahoe, with `-btleadvlocalkeys -btleadvirklist` next to `-btleadv` ([BOOT-FLAGS](docs/BOOT-FLAGS.md#experimental)). The same flags cover Sequoia 15.7.3, 15.7.8, 15.7.9 and 15.8.x and Sonoma 14.8.7 to 14.8.9, untested there. Without them, or on other builds, its Bluetooth connection to the iPhone times out ([#39](https://github.com/retropineaple/ForbiddenItlwm/issues/39), [#40](https://github.com/retropineaple/ForbiddenItlwm/issues/40)): join the hotspot as a normal network, with its password, instead.
+- **Instant Hotspot** (joining the iPhone's hotspot from the Wi-Fi menu) works from 0.7.0-beta.2 on Tahoe, with `-btleadvlocalkeys -btleadvirklist` next to `-btleadv` ([BOOT-FLAGS](docs/BOOT-FLAGS.md#experimental)). The patterns were checked on Tahoe 26.7, 26.7.1, 26.7.2 (25G332) and 26.7.3, and the same flags cover Sequoia 15.7.3, 15.7.8, 15.7.9, 15.8, 15.8.1, 15.8.2 (24H232) and 15.8.3 and Sonoma 14.8.7 to 14.8.9, untested there. On 26.7.2 (25G330), the 26.7.4 beta (25G422), 15.7.4, 15.8.2 (24H230), 14.8.3 and 14.8.4, `bluetoothd` wasn't available to check: the patches apply only if its bytes match, and `BTLEAdvLocalKeys` and `BTLEAdvIrkPatches` stay 0 if they don't. Without them, or on other builds, its Bluetooth connection to the iPhone times out ([#39](https://github.com/retropineaple/ForbiddenItlwm/issues/39), [#40](https://github.com/retropineaple/ForbiddenItlwm/issues/40)): join the hotspot as a normal network, with its password, instead.
 - **Two Apple devices sending to the Mac at once is untested.** From 0.7.0-beta.1 each Apple device gets its own Block Ack station (`-itlawdlmultipeer`, on by default), so a second device nearby (another Mac, an iPad) no longer keeps an iPhone waiting ([#81](https://github.com/retropineaple/ForbiddenItlwm/issues/81)). The Mac sending to two devices is confirmed ([#103](https://github.com/retropineaple/ForbiddenItlwm/issues/103)); two devices sending to the Mac at the same time still needs reports. See TROUBLESHOOTING.
 - **AirDrop needs the Mac to be connected to a Wi-Fi network.** The AirDrop listener runs beside your Wi-Fi connection: with Wi-Fi on but no network joined, transfers stay on "Waiting". A real Mac doesn't need a network for this.
 - **WPA3:** opt-in with `-itlwmwpa3` (SAE/H2E, PMF), in the Tahoe and Sequoia builds. Without it, and in the Sonoma build, WPA3-only networks are refused.
