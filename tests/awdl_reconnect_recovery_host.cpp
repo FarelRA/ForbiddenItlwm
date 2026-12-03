@@ -15,6 +15,7 @@
 #include <libkern/OSByteOrder.h>
 #include "AWDLPeerHandoff.hpp"
 #include "AWDLCacheStations.hpp"
+#include "ItlNativeScan.hpp"
 // PEER_SLOT
 static void awdlPeerHoldFree(unsigned) {}   // held further-slot frames (none in these tests)
 #define htole32 OSSwapHostToLittleInt32
@@ -157,6 +158,12 @@ struct Gate {
 };
 class ItlIwx {
 public:
+    ItlNativeScan::State nativeScan = {};
+    bool nativeDeferredState = false;
+    enum ieee80211_state nativeNextState = IEEE80211_S_INIT;
+    int nativeNextArg = 0;
+    int pollNativeScan(bool) { nativeScan.cancel(1); return 0; }
+
     iwx_softc com; Loop loop; Gate gate;
     Loop *getMainWorkLoop() { return &loop; }
     Gate *getMainCommandGate() { return &gate; }

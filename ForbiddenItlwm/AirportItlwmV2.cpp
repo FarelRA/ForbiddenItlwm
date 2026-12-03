@@ -2745,16 +2745,13 @@ void AirportItlwm::watchdogAction(IOTimerEventSource *timer)
 
 void AirportItlwm::fakeScanDone(OSObject *owner, IOTimerEventSource *sender)
 {
-#ifndef AIRPORT_WCL
-    UInt32 msg = 0;
-#endif
     AirportItlwm *that = (AirportItlwm *)owner;
 #ifdef AIRPORT_WCL
     if (that->fNetIf)
         static_cast<AirportItlwmSkywalkInterface *>(that->fNetIf)->completeWCLScan();
 #else
     if (that && that->fNetIf)
-        that->fNetIf->postMessage(APPLE80211_M_SCAN_DONE, &msg, 4, 0);
+        static_cast<AirportItlwmSkywalkInterface *>(that->fNetIf)->completeNativeScan();
 #endif
 }
 

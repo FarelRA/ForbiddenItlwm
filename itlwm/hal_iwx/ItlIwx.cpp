@@ -16668,6 +16668,10 @@ iwx_umac_scan_fill_channels(struct iwx_softc *sc,
                 ic->ic_wcl_scan_requested && ic->ic_wcl_scan_restricted,
                 ieee80211_chan2ieee(ic, c)))
             continue;
+#else
+        if (nativeScan.pending && !ItlNativeScan::selected(nativeScan.request,
+                ieee80211_chan2ieee(ic, c)))
+            continue;
 #endif
         
         channel_num = ieee80211_mhz2ieee(c->ic_freq, 0);
@@ -16692,6 +16696,10 @@ iwx_umac_scan_fill_channels(struct iwx_softc *sc,
         if (n_ssids != 0 && !bgscan)
 #endif
             chan->flags = htole32(1 << 0); /* select SSID 0 */
+#ifndef AIRPORT_WCL
+        if (nativeScan.pending)
+            chan->flags = htole32(ItlNativeScan::ssidMask(nativeScan.request));
+#endif
         chan++;
         nchan++;
     }
@@ -17147,9 +17155,19 @@ iwx_get_scan_req_umac_data(struct iwx_softc *sc, struct iwx_scan_req_umac *req)
 /* minimal number of 2GHz and 5GHz channels in the regular scan request */
 #define IWX_MVM_6GHZ_PASSIVE_SCAN_MIN_CHANS 4
 
+#ifndef AIRPORT_WCL
+int ItlIwx::iwx_umac_scan(struct iwx_softc *sc, int bgscan)
+{
+    return iwx_umac_scan_owned(sc, bgscan, false);
+}
+int ItlIwx::iwx_umac_scan_owned(struct iwx_softc *sc, int bgscan, bool owned)
+{
+    if (nativeScan.busy() && !owned) return EBUSY;
+#else
 int ItlIwx::
 iwx_umac_scan(struct iwx_softc *sc, int bgscan)
 {
+#endif
     XYLog("%s\n", __FUNCTION__);
     struct ieee80211com *ic = &sc->sc_ic;
     int scanSSIDLength = ic->ic_des_esslen;
@@ -17161,6 +17179,12 @@ iwx_umac_scan(struct iwx_softc *sc, int bgscan)
     if (ic->ic_wcl_scan_requested) {
         scanSSIDLength = ic->ic_wcl_scan_ssid_length;
         scanSSID = ic->ic_wcl_scan_ssid;
+    }
+#else
+    if (nativeScan.pending) {
+        scanActive = nativeScan.request.active;
+        scanSSIDLength = nativeScan.request.count ? nativeScan.request.ssids[0].length : 0;
+        scanSSID = nativeScan.request.ssids[0].bytes;
     }
 #endif
     struct iwx_host_cmd hcmd = {
@@ -17205,6 +17229,9 @@ iwx_umac_scan(struct iwx_softc *sc, int bgscan)
     hcmd.len[0] = (uint16_t)req_len;
     hcmd.data[0] = (void *)req;
     hcmd.flags |= async ? IWX_CMD_ASYNC : 0;
+#ifndef AIRPORT_WCL
+    req->uid = htole32(nativeScan.pending ? nativeScan.uid : 0);
+#endif
     
     if (isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_ADAPTIVE_DWELL)) {
         req->v7.adwell_default_n_aps_social =
@@ -17299,13 +17326,37 @@ iwx_umac_scan(struct iwx_softc *sc, int bgscan)
             tail->direct_scan[0].len = scanSSIDLength;
             memcpy(tail->direct_scan[0].ssid, scanSSID,
                    scanSSIDLength);
+#ifndef AIRPORT_WCL
+            if (nativeScan.pending) {
+                for (unsigned i = 0; i < nativeScan.request.count; ++i) {
+                    tail->direct_scan[i].id = IEEE80211_ELEMID_SSID;
+                    tail->direct_scan[i].len = nativeScan.request.ssids[i].length;
+                    memcpy(tail->direct_scan[i].ssid, nativeScan.request.ssids[i].bytes,
+                           nativeScan.request.ssids[i].length);
+                }
+            }
+#endif
         } else {
             tailv1->direct_scan[0].id = IEEE80211_ELEMID_SSID;
             tailv1->direct_scan[0].len = scanSSIDLength;
             memcpy(tailv1->direct_scan[0].ssid, scanSSID,
                    scanSSIDLength);
+#ifndef AIRPORT_WCL
+            if (nativeScan.pending) {
+                for (unsigned i = 0; i < nativeScan.request.count; ++i) {
+                    tailv1->direct_scan[i].id = IEEE80211_ELEMID_SSID;
+                    tailv1->direct_scan[i].len = nativeScan.request.ssids[i].length;
+                    memcpy(tailv1->direct_scan[i].ssid, nativeScan.request.ssids[i].bytes,
+                           nativeScan.request.ssids[i].length);
+                }
+            }
+#endif
         }
-        if (scanSSIDLength != 0)
+        if (scanSSIDLength != 0
+#ifndef AIRPORT_WCL
+            && (!nativeScan.pending || nativeScan.request.count == 1)
+#endif
+           )
             req->general_flags |= htole32(IWX_UMAC_SCAN_GEN_FLAGS_PRE_CONNECT);
     } else
         req->general_flags |= htole32(IWX_UMAC_SCAN_GEN_FLAGS_PASSIVE);
@@ -17351,7 +17402,16 @@ iwx_umac_scan(struct iwx_softc *sc, int bgscan)
     tail->schedule[0].interval = 0;
     tail->schedule[0].iter_count = 1;
     
+#ifndef AIRPORT_WCL
+    const bool normalScan = le32toh(req->uid) == 0;
+    const int scanGeneration = sc->sc_generation;
+    if (normalScan) nativeNormalScanInFlight = true;
+#endif
     err = iwx_send_cmd(sc, &hcmd);
+#ifndef AIRPORT_WCL
+    if (err && normalScan && scanGeneration == sc->sc_generation)
+        nativeNormalScanInFlight = false;
+#endif
     ::free(req);
     return err;
 }
@@ -17370,6 +17430,12 @@ iwx_umac_scan_v12(struct iwx_softc *sc, int bgscan)
     if (ic->ic_wcl_scan_requested) {
         scanSSIDLength = ic->ic_wcl_scan_ssid_length;
         scanSSID = ic->ic_wcl_scan_ssid;
+    }
+#else
+    if (nativeScan.pending) {
+        scanActive = nativeScan.request.active;
+        scanSSIDLength = nativeScan.request.count ? nativeScan.request.ssids[0].length : 0;
+        scanSSID = nativeScan.request.ssids[0].bytes;
     }
 #endif
     int err = 0, async = bgscan;
@@ -17403,6 +17469,9 @@ iwx_umac_scan_v12(struct iwx_softc *sc, int bgscan)
     hcmd.len[0] = (uint16_t)req_len;
     hcmd.data[0] = (void *)req;
     hcmd.flags |= async ? IWX_CMD_ASYNC : 0;
+#ifndef AIRPORT_WCL
+    req->uid = htole32(nativeScan.pending ? nativeScan.uid : 0);
+#endif
     
     general_params = &req->scan_params.general_params;
     
@@ -17459,15 +17528,33 @@ iwx_umac_scan_v12(struct iwx_softc *sc, int bgscan)
     req->scan_params.periodic_params.schedule[0].iter_count = 1;
     
     err = iwx_fill_probe_req(sc, &req->scan_params.probe_params.preq);
-    if (err)
+    if (err) {
+#ifndef AIRPORT_WCL
+        ::free(req);
+#endif
         return err;
+    }
 
     if (scanActive) {
         req->scan_params.probe_params.ssid_num = 1;
+#ifndef AIRPORT_WCL
+        if (nativeScan.pending)
+            req->scan_params.probe_params.ssid_num = nativeScan.request.count ? nativeScan.request.count : 1;
+#endif
         req->scan_params.probe_params.direct_scan[0].id = IEEE80211_ELEMID_SSID;
         req->scan_params.probe_params.direct_scan[0].len = scanSSIDLength;
         memcpy(req->scan_params.probe_params.direct_scan[0].ssid, scanSSID,
                scanSSIDLength);
+#ifndef AIRPORT_WCL
+        if (nativeScan.pending) {
+            for (unsigned i = 0; i < nativeScan.request.count; ++i) {
+                req->scan_params.probe_params.direct_scan[i].id = IEEE80211_ELEMID_SSID;
+                req->scan_params.probe_params.direct_scan[i].len = nativeScan.request.ssids[i].length;
+                memcpy(req->scan_params.probe_params.direct_scan[i].ssid, nativeScan.request.ssids[i].bytes,
+                       nativeScan.request.ssids[i].length);
+            }
+        }
+#endif
     } else
         req->scan_params.probe_params.ssid_num = 0;
     
@@ -17479,7 +17566,16 @@ iwx_umac_scan_v12(struct iwx_softc *sc, int bgscan)
                                             scanActive, bgscan);
     cp->num_of_aps_override = IWX_SCAN_ADWELL_N_APS_GO_FRIENDLY;
     
+#ifndef AIRPORT_WCL
+    const bool normalScan = le32toh(req->uid) == 0;
+    const int scanGeneration = sc->sc_generation;
+    if (normalScan) nativeNormalScanInFlight = true;
+#endif
     err = iwx_send_cmd(sc, &hcmd);
+#ifndef AIRPORT_WCL
+    if (err && normalScan && scanGeneration == sc->sc_generation)
+        nativeNormalScanInFlight = false;
+#endif
     ::free(req);
     return err;
 }
@@ -17498,6 +17594,12 @@ iwx_umac_scan_v14(struct iwx_softc *sc, int bgscan)
     if (ic->ic_wcl_scan_requested) {
         scanSSIDLength = ic->ic_wcl_scan_ssid_length;
         scanSSID = ic->ic_wcl_scan_ssid;
+    }
+#else
+    if (nativeScan.pending) {
+        scanActive = nativeScan.request.active;
+        scanSSIDLength = nativeScan.request.count ? nativeScan.request.ssids[0].length : 0;
+        scanSSID = nativeScan.request.ssids[0].bytes;
     }
 #endif
     int err = 0, async = bgscan;
@@ -17531,6 +17633,9 @@ iwx_umac_scan_v14(struct iwx_softc *sc, int bgscan)
     hcmd.len[0] = (uint16_t)req_len;
     hcmd.data[0] = (void *)req;
     hcmd.flags |= async ? IWX_CMD_ASYNC : 0;
+#ifndef AIRPORT_WCL
+    req->uid = htole32(nativeScan.pending ? nativeScan.uid : 0);
+#endif
     
     general_params = &req->scan_params.general_params;
     
@@ -17586,13 +17691,27 @@ iwx_umac_scan_v14(struct iwx_softc *sc, int bgscan)
     req->scan_params.periodic_params.schedule[0].iter_count = 1;
     
     err = iwx_fill_probe_req(sc, &req->scan_params.probe_params.preq);
-    if (err)
+    if (err) {
+#ifndef AIRPORT_WCL
+        ::free(req);
+#endif
         return err;
+    }
     if (scanActive) {
         req->scan_params.probe_params.direct_scan[0].id = IEEE80211_ELEMID_SSID;
         req->scan_params.probe_params.direct_scan[0].len = scanSSIDLength;
         memcpy(req->scan_params.probe_params.direct_scan[0].ssid, scanSSID,
                scanSSIDLength);
+#ifndef AIRPORT_WCL
+        if (nativeScan.pending) {
+            for (unsigned i = 0; i < nativeScan.request.count; ++i) {
+                req->scan_params.probe_params.direct_scan[i].id = IEEE80211_ELEMID_SSID;
+                req->scan_params.probe_params.direct_scan[i].len = nativeScan.request.ssids[i].length;
+                memcpy(req->scan_params.probe_params.direct_scan[i].ssid, nativeScan.request.ssids[i].bytes,
+                       nativeScan.request.ssids[i].length);
+            }
+        }
+#endif
     }
     
     cp = &req->scan_params.channel_params;
@@ -17604,7 +17723,16 @@ iwx_umac_scan_v14(struct iwx_softc *sc, int bgscan)
     cp->n_aps_override[0] = IWX_SCAN_ADWELL_N_APS_GO_FRIENDLY;
     cp->n_aps_override[1] = IWX_SCAN_ADWELL_N_APS_SOCIAL_CHS;
     
+#ifndef AIRPORT_WCL
+    const bool normalScan = le32toh(req->uid) == 0;
+    const int scanGeneration = sc->sc_generation;
+    if (normalScan) nativeNormalScanInFlight = true;
+#endif
     err = iwx_send_cmd(sc, &hcmd);
+#ifndef AIRPORT_WCL
+    if (err && normalScan && scanGeneration == sc->sc_generation)
+        nativeNormalScanInFlight = false;
+#endif
     ::free(req);
     return err;
 }
@@ -18160,6 +18288,88 @@ iwx_del_task(struct iwx_softc *sc, struct taskq *taskq, struct task *task)
     }
 }
 
+#ifndef AIRPORT_WCL
+IOReturn ItlIwx::startNativeScan(const ItlNativeScan::Request &request)
+{
+    if (!getMainWorkLoop()->inGate()) {
+        return getMainCommandGate()->runAction(
+            [](OSObject *, void *owner, void *input, void *, void *) -> IOReturn {
+                return static_cast<ItlIwx *>(owner)->startNativeScan(
+                    *static_cast<const ItlNativeScan::Request *>(input));
+            }, this, const_cast<ItlNativeScan::Request *>(&request));
+    }
+    auto *sc = &com;
+    auto *ic = &sc->sc_ic;
+    if (dmaDetaching || isShutDown() || (sc->sc_flags & IWX_FLAG_SHUTDOWN) ||
+        !(ic->ic_if.if_flags & IFF_RUNNING) || ic->ic_state <= IEEE80211_S_INIT)
+        return kIOReturnNotReady;
+    if (nativeScan.busy() || nativeScanSubmitting || ic->ic_state == IEEE80211_S_AUTH || ic->ic_state == IEEE80211_S_ASSOC)
+        return kIOReturnBusy;
+    bool usable = false;
+    for (unsigned i = 1; i <= IEEE80211_CHAN_MAX; ++i)
+        if (ic->ic_channels[i].ic_flags && ItlNativeScan::selected(request, i)) usable = true;
+    if (!usable) return kIOReturnUnsupported;
+    nativeScan.begin(request);
+    // Let an existing scan finish. Its terminal event, not the iteration event,
+    // releases the firmware scan engine. Auto-scan tasks cannot replace this request.
+    if (nativeNormalScanInFlight || (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)))
+        return kIOReturnSuccess;
+    const int error = submitNativeScan();
+    return error ? kIOReturnError : kIOReturnSuccess;
+}
+
+int ItlIwx::submitNativeScan()
+{
+    auto *sc = &com;
+    const uint32_t uid = nativeScan.uid;
+    const int generation = sc->sc_generation;
+    nativeScan.submitted = true;
+    const bool connected = sc->sc_ic.ic_state == IEEE80211_S_RUN;
+    sc->sc_flags |= connected ? IWX_FLAG_BGSCAN : IWX_FLAG_SCANNING;
+    // bgscan controls the firmware's off-channel budget. Names and active/passive
+    // policy come from the native request, independently of association state.
+    nativeScanSubmitting = true;
+    const int error = iwx_umac_scan_owned(sc, connected ? 1 : 0, true);
+    if (generation != sc->sc_generation || uid != nativeScan.uid)
+        return EIO;
+    nativeScanSubmitting = false;
+    if (error && nativeScan.pending) {
+        nativeScan.submitted = false;
+        nativeScan.finish(error);
+        sc->sc_flags &= ~(IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN);
+    }
+    return error;
+}
+
+IOReturn ItlIwx::pollNativeScan(bool cancel)
+{
+    if (!getMainWorkLoop()->inGate()) {
+        return getMainCommandGate()->runAction(
+            [](OSObject *, void *owner, void *stop, void *, void *) -> IOReturn {
+                return static_cast<ItlIwx *>(owner)->pollNativeScan(stop != nullptr);
+            }, this, cancel ? this : nullptr);
+    }
+    auto *sc = &com;
+    if (nativeScan.pending && cancel) {
+        const uint32_t uid = nativeScan.uid;
+        const bool submitted = nativeScan.submitted;
+        nativeScan.cancel(ETIMEDOUT);
+        if (submitted) {
+            struct iwx_umac_scan_abort command = {};
+            command.uid = htole32(uid);
+            // Keep the engine quarantined until its terminal event or reset.
+            (void)iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_LONG_GROUP, IWX_SCAN_ABORT_UMAC),
+                                   0, sizeof(command), &command);
+        }
+    }
+    if (nativeScan.pending && !nativeScan.submitted && !nativeNormalScanInFlight &&
+        !(sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)))
+        (void)submitNativeScan();
+    if (nativeScan.pending) return kIOReturnBusy;
+    return nativeScan.result ? kIOReturnAborted : kIOReturnSuccess;
+}
+#endif
+
 int ItlIwx::
 iwx_scan(struct iwx_softc *sc)
 {
@@ -18168,6 +18378,9 @@ iwx_scan(struct iwx_softc *sc)
     struct _ifnet *ifp = IC2IFP(ic);
     int err;
     
+#ifndef AIRPORT_WCL
+    if (nativeScan.busy()) return EBUSY;
+#endif
     if (sc->sc_flags & IWX_FLAG_BGSCAN) {
         err = iwx_scan_abort(sc);
         if (err) {
@@ -18219,6 +18432,9 @@ iwx_bgscan(struct ieee80211com *ic)
     ItlIwx *that = container_of(sc, ItlIwx, com);
     int err;
     
+#ifndef AIRPORT_WCL
+    if (that->nativeScan.busy()) return EBUSY;
+#endif
     if (sc->sc_flags & IWX_FLAG_SCANNING)
         return 0;
     
@@ -22575,6 +22791,30 @@ iwx_newstate_task(void *psc)
         ~StationTransitionScope() { finish(); }
     } stationTransition(generation);
 
+#ifndef AIRPORT_WCL
+    if (that->nativeScan.busy() && nstate == IEEE80211_S_SCAN) {
+        splx(s);
+        return;
+    }
+    if (that->nativeScan.busy() && nstate != IEEE80211_S_SCAN) {
+        that->nativeDeferredState = false;
+        (void)that->pollNativeScan(true);
+        if (generation != sc->sc_generation || (sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
+            splx(s);
+            return;
+        }
+        if (that->nativeScan.draining) {
+            that->nativeDeferredState = true;
+            that->nativeNextState = nstate;
+            that->nativeNextArg = arg;
+            // Resume this exact transition after the firmware abort; do not drop
+            // a join that arrived during the scan or overlap it with the scan.
+            splx(s);
+            return;
+        }
+        that->nativeDeferredState = false;
+    }
+#endif
     if (ostate == IEEE80211_S_SCAN) {
         if (nstate == ostate) {
             if (sc->sc_flags & IWX_FLAG_SCANNING) {
@@ -23917,6 +24157,10 @@ iwx_stop(struct _ifnet *ifp)
     
     //    rw_assert_wrlock(&sc->ioctl_rwl);
     
+#ifndef AIRPORT_WCL
+    nativeScan.reset(ECANCELED);
+    nativeNormalScanInFlight = nativeScanSubmitting = nativeDeferredState = false;
+#endif
     sc->sc_flags |= IWX_FLAG_SHUTDOWN; /* Disallow new tasks. */
     sc->sc_generation++;
     getMainCommandGate()->commandWakeup(&awdlCoexAddingGen);
@@ -24737,6 +24981,35 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
             case IWX_SCAN_COMPLETE_UMAC: {
                 struct iwx_umac_scan_complete *notif;
                 SYNC_RESP_STRUCT(notif, pkt, struct iwx_umac_scan_complete *);
+#ifndef AIRPORT_WCL
+                if (!IWX_NOTIF_FITS(pkt, struct iwx_umac_scan_complete)) break;
+                const uint32_t uid = le32toh(notif->uid);
+                if (nativeScan.owns(uid)) {
+                    if (nativeScan.pending)
+                        nativeScan.finish(notif->status == IWX_SCAN_OFFLOAD_COMPLETED ? 0 : ECANCELED);
+                    nativeScan.draining = nativeScan.submitted = false;
+                    sc->sc_flags &= ~(IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN);
+                    if (nativeDeferredState) {
+                        nativeDeferredState = false;
+                        sc->ns_nstate = nativeNextState;
+                        sc->ns_arg = nativeNextArg;
+                        iwx_add_task(sc, sc->sc_nswq, &sc->newstate_task);
+                    }
+                    break;
+                }
+                if (uid || nativeScan.submitted) break; // stale native or normal completion
+                nativeNormalScanInFlight = false;
+                if (nativeScan.pending) {
+                    awdlBackgroundScanActive = false;
+                    if (awdlCountryDiscovery) {
+                        awdlCountryScanDone = true;
+                        getMainCommandGate()->commandWakeup(&awdlCountryDiscovery);
+                    }
+                    sc->sc_flags &= ~(IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN);
+                    sc->sc_ic.ic_flags &= ~IEEE80211_F_BGSCAN;
+                    break;
+                }
+#endif
                 awdlBackgroundScanActive = false;
                 if (awdlCountryDiscovery) {
                     awdlCountryScanDone = true;
@@ -24749,6 +25022,10 @@ iwx_rx_pkt(struct iwx_softc *sc, struct iwx_rx_data *data, struct mbuf_list *ml)
             case IWX_SCAN_ITERATION_COMPLETE_UMAC: {
                 struct iwx_umac_scan_iter_complete_notif *notif;
                 SYNC_RESP_STRUCT(notif, pkt, struct iwx_umac_scan_iter_complete_notif *);
+#ifndef AIRPORT_WCL
+                if (!IWX_NOTIF_FITS(pkt, struct iwx_umac_scan_iter_complete_notif)) break;
+                if (le32toh(notif->uid) || nativeScan.busy()) break;
+#endif
                 awdlBackgroundScanActive = false;
                 if (awdlCountryDiscovery) {
                     awdlCountryScanDone = true;

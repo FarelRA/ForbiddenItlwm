@@ -1,4 +1,4 @@
-// -btleadvirklist (experimental, Tahoe only): the paired devices' identity keys (IRKs) reach the controller.
+// -btleadvirklist (experimental; Tahoe, Sequoia and Sonoma): the paired devices' identity keys (IRKs) reach the controller.
 //
 // On a real Mac, bluetoothd gives each paired LE device's IRK to its Broadcom controller with the vendor command
 // 0xFCE9 ("LE meta", sub-op 0x02 add, 0x03 remove, 0x04 clear), and the controller then recognises an iPhone

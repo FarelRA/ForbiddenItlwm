@@ -860,10 +860,8 @@ PluginConfiguration ADDPR(config) {
         // Advertising alone, to compare with both.
         patchScanning = !checkKernelArgument("-btlenoscan");
         patchDuplicateFilter = checkKernelArgument("-btleadvnodupfilter");
-#if !defined(BTLEADV_SONOMA) && !defined(BTLEADV_SEQUOIA)
         patchLocalKeys = checkKernelArgument("-btleadvlocalkeys");
         patchIrkList = checkKernelArgument("-btleadvirklist");
-#endif
         {
             uint32_t sched = 0;
             advLogOn = checkKernelArgument("-btleadvlog") ||

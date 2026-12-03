@@ -156,6 +156,18 @@ public:
     IOReturn disable(IONetworkInterface *netif) override;
     virtual struct ieee80211com *get80211Controller() override;
     void leaveNetwork() override;
+#ifndef AIRPORT_WCL
+    IOReturn startNativeScan(const ItlNativeScan::Request &) override;
+    IOReturn pollNativeScan(bool cancel) override;
+    int submitNativeScan();
+    int iwx_umac_scan_owned(struct iwx_softc *, int bgscan, bool owned);
+    ItlNativeScan::State nativeScan;
+    bool nativeNormalScanInFlight;
+    bool nativeScanSubmitting;
+    bool nativeDeferredState;
+    enum ieee80211_state nativeNextState;
+    int nativeNextArg;
+#endif
 #ifdef AIRPORT_WCL
     IOReturn setScanHomeAwayTime(uint32_t milliseconds) override {
         com.sc_ic.ic_wcl_scan_away_time_ms = milliseconds;
