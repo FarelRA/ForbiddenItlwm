@@ -1052,6 +1052,9 @@ static bool awdlCoexBaTxEnabled, awdlCoexBaPeerPauseEnabled;
 static uint32_t awdlCoexAdvertise80Frames;
 static uint64_t awdlCoexMovePendingUS, awdlCoexCountryRetryUS;
 static uint32_t awdlCoexMoveDrainTimeouts, awdlCoexCountryFailures;
+// Listener TX set up again after a drain timeout's teardown (AWDLListenerWidth.hpp rebuildAfterDrain).
+static uint32_t awdlCoexDrainRebuilds, awdlCoexDrainRebuildsThisGen;
+static int awdlCoexDrainRebuildsGen = -1;
 static int awdlPhyBuildingId = -1;
 // A PHY command for the listener's context that failed without a readable answer leaves it uncertain;
 // the own channel isn't used again until the firmware restarts.
@@ -8285,6 +8288,7 @@ static void awdlCoexPublish()
         }
         root->setProperty("ITLAWDLCoexCountryFailures", awdlCoexCountryFailures, 32);
         root->setProperty("ITLAWDLCoexMoveDrainTimeouts", awdlCoexMoveDrainTimeouts, 32);
+        root->setProperty("ITLAWDLCoexDrainRebuilds", awdlCoexDrainRebuilds, 32);
         root->setProperty("ITLAWDLCoexMovePending", awdlCoexMovePending);
         root->setProperty("ITLAWDLCoexForwardRefused", awdlCoexForwardRefused, 32);
         root->setProperty("ITLAWDLCoexForwardMalformed", awdlCoexForwardMalformed, 32);
@@ -21494,8 +21498,25 @@ awdlCoexRetarget(struct iwx_softc *sc)
         return;
     }
     // Nothing new is submitted from here (the eligibility guard refuses while a move is pending), and the
-    // move waits until every sync and data descriptor has completed. After 2 s it goes anyway, but nothing
-    // more is sent this generation: what is left may still go out on the old channel.
+    // move waits until every sync and data descriptor has completed. After 2 s the listener's station and
+    // queue are flushed and removed, and the move goes ahead. When that teardown succeeded, a new station and
+    // queue are set up after the move (rebuildAfterDrain); otherwise nothing more is sent this generation.
+    bool drainTornDown = false;
+    auto rebuildIfDrained = [&](ItlAWDL::MoveEnd end) {
+        if (!drainTornDown || gen != sc->sc_generation)
+            return;
+        if (awdlCoexDrainRebuildsGen != gen) {
+            awdlCoexDrainRebuildsGen = gen;
+            awdlCoexDrainRebuildsThisGen = 0;
+        }
+        if (!ItlAWDL::rebuildAfterDrain(true, end, awdlCoexDrainRebuildsThisGen))
+            return;
+        ++awdlCoexDrainRebuildsThisGen;
+        ++awdlCoexDrainRebuilds;
+        // The watchdog tick runs setup, which adds the station, allocates a new queue and lifts the halt.
+        awdlCoexTxSetupTried = 0;
+        awdlCoexMultiState = "move-drain-rebuild";
+    };
     if (!awdlCoexMovePending) {
         awdlCoexMovePending = true;
         awdlCoexMovePendingUS = now;
@@ -21510,9 +21531,9 @@ awdlCoexRetarget(struct iwx_softc *sc)
         awdlCoexMultiState = "move-drain-timeout";
         // A software halt doesn't stop what the firmware already holds: flush and remove the listener's
         // station and queue first. If that fails, the firmware may still send on the old channel, so the
-        // listener is quarantined and not moved; a firmware restart clears it. Either way listener TX stays
-        // off for this generation: teardown clears the halt, so it is set again after, and setup isn't
-        // retried.
+        // listener is quarantined and not moved; a firmware restart clears it. Teardown clears the halt, so it
+        // is set again after, and setup isn't retried while the move runs; a clean teardown lets it run again
+        // once the move ends (rebuildIfDrained).
         const uint32_t drainTok = awdlCoexToken;
         const struct ieee80211_node *drainBss = ic->ic_bss;
         const int flushErr = awdlCoexTxTeardown(sc);
@@ -21533,6 +21554,7 @@ awdlCoexRetarget(struct iwx_softc *sc)
             awdlCoexPublish();
             return;
         }
+        drainTornDown = true;
     }
     // The peer stations were set up for the old channel's width: the peers ask again after the move. If one
     // can't be removed, its ownership is unknown, so the move waits (BA is quarantined) and TX stays guarded.
@@ -21553,6 +21575,8 @@ awdlCoexRetarget(struct iwx_softc *sc)
         uint8_t again = IWX_PHY_VHT_CHANNEL_MODE20;
         if (awdlCoexPickOwn(sc, &again) != want || again != width) {
             awdlCoexMovePending = false;
+            rebuildIfDrained(ItlAWDL::MoveEnd::Untouched);
+            awdlCoexPublish();
             return;
         }
     }
@@ -21603,6 +21627,8 @@ awdlCoexRetarget(struct iwx_softc *sc)
         ++awdlCoexMoveFailures;
         awdlCoexTxHalted = true;
         awdlCoexMultiState = "move-mac-failed";
+    } else {
+        rebuildIfDrained(ItlAWDL::MoveEnd::Moved);
     }
     awdlCoexPublish();
 }

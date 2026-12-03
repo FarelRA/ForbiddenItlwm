@@ -24,6 +24,20 @@ int main() {
     assert(moveWaitName(MoveWait::None)[0] == 'n' && moveWaitName(MoveWait::WidenQuiet)[0] == 'w');
     ++cases;
 
+    // After a drain timeout (the 12-03 stall: a router reconnect, then a widening whose queue didn't drain, left
+    // listener TX off for the boot): rebuild once the move lands or is called off untouched, never when the
+    // firmware state is unknown, and only a few times per generation.
+    assert(rebuildAfterDrain(true, MoveEnd::Moved, 0));
+    assert(rebuildAfterDrain(true, MoveEnd::Untouched, 0));
+    assert(!rebuildAfterDrain(false, MoveEnd::Moved, 0));
+    assert(!rebuildAfterDrain(true, MoveEnd::PhyUncertain, 0));
+    assert(!rebuildAfterDrain(true, MoveEnd::MacFailed, 0));
+    assert(!rebuildAfterDrain(true, MoveEnd::PeerRemoveFailed, 0));
+    assert(!rebuildAfterDrain(true, MoveEnd::ListenerChanged, 0));
+    assert(rebuildAfterDrain(true, MoveEnd::Moved, kDrainRebuildsPerGeneration - 1));
+    assert(!rebuildAfterDrain(true, MoveEnd::Moved, kDrainRebuildsPerGeneration));
+    cases += 9;
+
     // Channel overlap rules (#26, #113, PR #21): any 20/40/80 MHz station in the same 80 MHz block with another
     // primary returns 1; a 160 MHz station covering the candidate's 160 MHz group returns 2; same primary at <= 80 MHz
     // or another block returns 0.
