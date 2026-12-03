@@ -8,7 +8,7 @@ ioreg -l -w0 | grep -E '"ItlwmAWDL(InterfaceBuild|BuildCheck)"|"ITLAWDLCoex(Adde
 
 | Key | Healthy value |
 | --- | --- |
-| `ItlwmAWDLInterfaceBuild` | `forbidden-` and the version you installed, for example `forbidden-0.7.0-beta.1` (`-sequoia` or `-sonoma` added on those builds) |
+| `ItlwmAWDLInterfaceBuild` | `forbidden-` and the version you installed, for example `forbidden-0.7.0-beta.2` (`-sequoia` or `-sonoma` added on those builds) |
 | `ItlwmAWDLBuildCheck` | `verified` (`expected: …` on a 15.8.x kernel that wasn't checked offline). Anything starting with `blocked` means AirDrop is off on this macOS build: see below |
 | `ITLAWDLCoexAdded` | Yes: the AirDrop listener exists |
 | `ITLAWDLCoexChannel`, `ITLAWDLCoexOwnWidth` | 149 and 80. From 0.6.0, 44 and 80 where your iPhone uses 44. 20 when your router is in the same 80 MHz block on another main channel; from 0.7.0-alpha.2 80 there too with `itlawdlsched=1`, once the scheduler runs |
@@ -22,7 +22,7 @@ The driver's log doesn't reach the unified log, so its state is only in the I/O 
 
 ## `ItlwmAWDLBuildCheck` says blocked
 
-The driver only starts AirDrop on macOS builds whose Wi-Fi stack was checked: Tahoe 26.7.1 to 26.7.3, Sequoia 15.8 to 15.8.3, and Sonoma 14.8.9. Up to 0.7.0-alpha.1, 15.8.1 and 15.8.2 start AirDrop but without the announcement copy, since only 15.8 and 15.8.3 are on the list; any other 15.8.x kernel starts as "expected". 0.7.0-alpha.2 adds 26.7 (25G229), 26.7.2's other build (25G330), 15.8.1, 15.8.2 (both builds), 15.7.3, 15.7.4, 15.7.8, 15.7.9, 14.8.3, 14.8.4, 14.8.7 and 14.8.8, all checked offline from Apple's Kernel Debug Kits or installers. 0.7.0-alpha.3 adds the 26.7.4 beta 25G422, from a user's `check-my-mac.pl` report.
+The driver only starts AirDrop on macOS builds whose Wi-Fi stack was checked: Tahoe 26.7 to 26.7.3 and the 26.7.4 beta (25G422), Sequoia 15.7.3, 15.7.4, 15.7.8, 15.7.9 and 15.8 to 15.8.3, and Sonoma 14.8.3, 14.8.4, 14.8.7, 14.8.8 and 14.8.9 (the full list is in [TESTED-HARDWARE](TESTED-HARDWARE.md#macos-builds)). Up to 0.7.0-alpha.1, 15.8.1 and 15.8.2 start AirDrop but without the announcement copy, since only 15.8 and 15.8.3 are on the list; any other 15.8.x kernel starts as "expected". 0.7.0-alpha.2 adds 26.7 (25G229), 26.7.2's other build (25G330), 15.8.1, 15.8.2 (both builds), 15.7.3, 15.7.4, 15.7.8, 15.7.9, 14.8.3, 14.8.4, 14.8.7 and 14.8.8, all checked offline from Apple's Kernel Debug Kits or installers. 0.7.0-alpha.3 adds the 26.7.4 beta 25G422, from a user's `check-my-mac.pl` report.
 - **Nothing at all, and no ForbiddenItlwm keys:** check that you used the kexts for your macOS version. A ForbiddenItlwm built for another macOS version refuses to start, and logs `this kext is for macOS …`.
 - **`blocked: unverified macOS build`:** your build isn't on the list yet. Normal Wi-Fi still works. Please open an issue with your build (`sw_vers -buildVersion`) so it can be checked. `-itlawdlanybuild` forces AirDrop on anyway, announcement included from 0.6.0-beta.2, and from 0.7.0-alpha.2 the packet counters too, so the build works like a verified one. It's at the risk of a kernel panic, so use it only from a USB stick. Bluetooth still needs BTLEAdvFixup's patterns to match the build: `perl tools/check-my-mac.pl` shows whether they do.
 - **`blocked: IO80211AWDLProtocol table differs`:** the Wi-Fi stack isn't the one the driver was checked against. If you applied OpenCore Legacy Patcher's "Modern Wireless" root patches, revert them. Otherwise Apple changed the part of its Wi-Fi stack the driver plugs into. Starting AirDrop would likely panic, so no flag overrides this. Please report your build.
@@ -38,7 +38,7 @@ The firmware opens channel 149 only after a nearby network tells it the country.
 - Wait a minute after it appears.
 - Some countries don't allow channels 149 to 161, or allow them only at 20 or 40 MHz. Up to 0.5.4 AirDrop stayed on channel 6 there; from 0.6.0 it uses 44 if the iPhone does and the firmware allows it. The checker warns about known ones.
 - **Channels 149 to 161 marked passive** (China, for example): from 0.5.0, once the hackintosh hears a Wi-Fi network's beacon on one of these channels, the listener may use it (Linux does this only before the country is known; here it also counts after, see HOW-IT-WORKS). `ITLAWDLCoexBeaconHints` shows which channels were heard (bits 0 to 3 = 149, 153, 157, 161). A router on 149 at 80 MHz covers all four. The same applies to 36 to 48 for channel 44 (bits 8 to 11). From 0.6.0 such a channel can also be used while the Mac's own Wi-Fi is connected on a channel in the same group (36–48, 52–64, 100–144 or 149–165), if the firmware marks it for that (Linux's rule for Wi-Fi Direct interfaces): `ITLAWDLCoexIrConcurrent` lists the channels, `ITLAWDLCoexIrConcurrentUsed` counts the uses. With neither, AirDrop stays on 6.
-- From 0.7.0-beta.2, `itlwm_cc=<your country>` in `boot-args` (or macOS's own country code when `itlwm_cc` isn't set) is applied to the firmware (`ItlwmCountryOverride` in ioreg), which helps when a nearby router advertises the wrong country. The firmware still enforces that country's built-in channel and passive rules, so only set `itlwm_cc` to the country you are physically in.
+- From 0.7.0-beta.2, `itlwm_cc=<your country>` in `boot-args` (or macOS's own country code when `itlwm_cc` isn't set) is applied to the firmware (`ItlwmCountryOverride` in ioreg), which helps when a nearby router advertises the wrong country. The firmware still enforces that country's built-in channel and passive rules, so only set `itlwm_cc` to the country you are physically in. [BOOT-FLAGS](BOOT-FLAGS.md#setting-your-country-itlwm_cc) shows how to find your two-letter code. A code for another country can open channels or power levels that aren't allowed where you are, and can break AirDrop or Wi-Fi when it doesn't allow your router's or your iPhone's channel; don't use it to unlock channels.
 
 ## AirDrop stays at 20 MHz, or on channel 6, with the router at 160 MHz
 
@@ -89,7 +89,7 @@ Fixed in 0.5.1-test1 ([#7](https://github.com/retropineaple/ForbiddenItlwm/issue
 
 **Up to 0.6.0-beta.4, or without the flags,** this is the main known problem. The time goes into the iPhone finding the Mac's AirDrop service before any data moves, and it's worst when both devices have been idle. Cancelling and sending again usually connects quickly. Mac → iPhone can sit on "Waiting" too, less often.
 
-**Still on "Waiting" with the scheduler on?** An iPhone → Mac send can still sit on "Waiting" and time out after the iPhone was locked or its Wi-Fi/AirDrop restarted, especially when the iPhone is on the same Wi-Fi network. Cancel it and send again: the second try usually connects within a few seconds. Two separate causes have been seen in logs: on the iPhone side, iOS sometimes refuses its first connection attempt with "No network route" for 45 s; on the driver side, a stale peer station left over after macOS uncached the iPhone could block ACKs until the next try (from 0.7.0-beta.2 the station goes about 5 s after macOS uncaches the iPhone).
+**Still on "Waiting" with the scheduler on?** An iPhone → Mac send can still sit on "Waiting" and time out after the iPhone was locked or its Wi-Fi/AirDrop restarted, especially when the iPhone is on the same Wi-Fi network. Cancel it and send again: the second try usually connects within a few seconds. Two separate causes have been seen in logs: on the iPhone side, iOS sometimes refuses its first connection attempt with "No network route" for 45 s; on the driver side, a stale peer station left over after macOS uncached the iPhone could block ACKs until the next try (from 0.7.0-beta.2 the station goes about 5 s after macOS uncaches the iPhone). From 0.7.0-beta.2 the driver also gives macOS the time of each device's last AirDrop data, so macOS no longer drops the iPhone every few seconds and then sends the first file after a pause through your router at a fraction of the speed (`via localWiFi` in `airdrop_measure.sh`, [#122](https://github.com/retropineaple/ForbiddenItlwm/issues/122)).
 
 **Both directions stay on "Waiting"?** Check that the Mac is connected to a Wi-Fi network. The AirDrop listener runs beside the Wi-Fi connection, so with Wi-Fi on but no network joined, AirDrop can't connect (a known limitation; a real Mac doesn't need a network).
 
@@ -137,7 +137,7 @@ ioreg -l -w0 | grep -E '"ITLAWDLCoex(BaPeerAdded|BaOtherPeer|BaRequests|Peers)"'
 ```
 A high `ITLAWDLCoexBaOtherPeer` means another device holds slot 0. Update to 0.7.0-beta.1 (where `ITLAWDLCoexPeers` shows one entry per device), or try `-itlawdlpeerhandoff` ([PR #50](https://github.com/retropineaple/ForbiddenItlwm/pull/50), opt-in) to hand slot 0 over once the first device is idle (`ITLAWDLCoexPeerHandoffRetired` counts the handovers). Without either, putting the other device to sleep or turning its Wi-Fi off for ten minutes clears slot 0.
 
-The two devices can also use different AirDrop channels, for example the iPhone 44 and an iPad 149 (`ITLAWDLCoexPeer5GHz` shows the last device heard). The listener is on one 5 GHz channel at a time, so the device on the other channel reaches the Mac only in its few slots there ([#45](https://github.com/retropineaple/ForbiddenItlwm/issues/45)). From 0.7.0-alpha.4, `itlawdlsched=1` follows both: when macOS's plan names a second channel, the listener visits it in those slots, and `ITLAWDLSchedSecond` shows the visits. This is experimental and was tested here only with a simulated second channel. It can only use a channel the card's firmware lets the Mac send on.
+The two devices can also use different AirDrop channels, for example the iPhone 44 and an iPad 149 (`ITLAWDLCoexPeer5GHz` shows the last device heard). Up to 0.7.0-alpha.3 the listener stayed on one 5 GHz channel, so the device on the other channel reached the Mac only in its few slots there ([#45](https://github.com/retropineaple/ForbiddenItlwm/issues/45)). From 0.7.0-alpha.4 the scheduler (on by default from 0.7.0-beta.1) follows both: when macOS's plan names a second channel, the listener visits it in those slots, and `ITLAWDLSchedSecond` shows the visits. This is experimental and was tested here only with a simulated second channel. It can only use a channel the card's firmware lets the Mac send on.
 
 ## AirDrop works only with the VPN or proxy app closed
 
@@ -153,9 +153,15 @@ Other VPN apps usually have a similar option, often called excluded routes, bypa
 
 Close any AirDrop window in Finder and any AirDrop share sheet. The Intel Bluetooth controller has one legacy advertising set, and while AirDrop is browsing, macOS gives it to AirDrop instead of the clipboard (#65). To check, `/usr/bin/log show --last 5m --predicate 'process == "bluetoothd" AND eventMessage CONTAINS "current advertisers"'` should list type 12 while you copy.
 
-## Instant Hotspot, Sidecar or Universal Control don't work
+## Instant Hotspot doesn't work
 
-Not supported yet. Instant Hotspot's Bluetooth connection to the iPhone times out (#39, #40): join the hotspot as a normal network instead, with its password, from the Wi-Fi list or with `networksetup -setairportnetwork en0 "<network name>" <password>`. If that fails too, turn the Mac's Bluetooth off for the join and back on afterwards: while it's on, macOS can still send the join down the Instant Hotspot path (#39). Sidecar and Universal Control need AWDL traffic registration, which the driver doesn't do yet; Sidecar over USB works (#42).
+From 0.7.0-beta.2, on Tahoe only, add `-btleadvlocalkeys -btleadvirklist` next to `-btleadv` ([BOOT-FLAGS](BOOT-FLAGS.md#experimental)). Without them, `bluetoothd` can't read the iPhone's keys on a hackintosh, so Instant Hotspot's Bluetooth connection to the iPhone times out (#39, #40). Check that both patches applied: `ioreg -l -w0 -d1 | grep -E '"BTLEAdv(LocalKeys|IrkPatches|IrkAdds|IrkLastAddStatus)"'` should show `BTLEAdvLocalKeys` and `BTLEAdvIrkPatches` above 0 (0 means this `bluetoothd` build isn't one the patterns know). As on a real Mac, the iPhone has to be signed in to the same Apple Account as the Mac.
+
+On Sequoia and Sonoma, or without the flags, join the hotspot as a normal network instead, with its password, from the Wi-Fi list or with `networksetup -setairportnetwork en0 "<network name>" <password>`. If that fails too, turn the Mac's Bluetooth off for the join and back on afterwards: while it's on, macOS can still send the join down the Instant Hotspot path (#39).
+
+## Sidecar or Universal Control don't work
+
+Not supported yet. Sidecar and Universal Control need AWDL traffic registration, which the driver doesn't do yet; Sidecar over USB works (#42).
 
 ## Bluetooth turns off after some hours, and `bluetoothd` crash reports say `KERN_MEMORY_ERROR`
 
@@ -200,6 +206,10 @@ The kext can be loaded (`kmutil` lists it) while the driver itself failed to sta
 - **Check the start result:** `ioreg -l -w0 | grep -E '"ItlwmStart'`. From 0.5.0, a failed start leaves `ItlwmStartResult` = `failed` and the driver's own messages in `ItlwmStartLog`. Attach both to an issue.
 - **Leftovers from an older AirportItlwm setup** (the cause in #14): ForbiddenItlwm needs macOS's own Wi-Fi stack. Revert OpenCore Legacy Patcher's "Modern Wireless" root patches, and remove from config.plist any `Kernel → Block` entry for `com.apple.iokit.IOSkywalkFamily`, any injected `IOSkywalkFamily.kext` or `IO80211FamilyLegacy.kext`, and any other `AirportItlwm.kext` or `itlwm.kext`.
 - **`MinKernel`/`MaxKernel`:** they must match the kext's macOS version (see [INSTALL.md](INSTALL.md)).
+
+## Wi-Fi takes minutes to rejoin after opening the lid
+
+Seen on one laptop on battery ([#134](https://github.com/retropineaple/ForbiddenItlwm/issues/134)): after a clamshell sleep, macOS's automatic join gave up several times with "driver not available" before the card was ready, and the join took over four minutes. From 0.7.0-beta.2, try `-itlwmlidwake` (Tahoe and Sequoia builds, [BOOT-FLAGS](BOOT-FLAGS.md#optional)): the driver then starts Wi-Fi as the lid opens, before it answers macOS's power-on. `ioreg -l -w0 | grep ItlwmLidWakeState` after a wake should say "ready before PM ack". Please report your result in #134.
 
 ## Normal Wi-Fi stopped working
 

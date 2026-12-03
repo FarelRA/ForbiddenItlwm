@@ -27,7 +27,7 @@ This is the most important rule.
 
 - **New behaviour goes behind a boot flag, off by default,** unless it fixes a clear bug. A flag lets testers compare with and without it, and lets anyone turn it off if it misbehaves on their setup. Use the existing naming (`-itlawdl…` for AirDrop, `-itlwm…` for Wi-Fi) and document the flag in [docs/BOOT-FLAGS.md](docs/BOOT-FLAGS.md).
 - **Without your flag, nothing changes.** Please check that the driver behaves exactly as before when your flag isn't set.
-- **Fixes must work for everyone,** not just your card, country, router or iPhone. Don't hard-code a channel, a country or a device. The firmware's regulatory decision is final: never work around it.
+- **Fixes must work for everyone,** not just your card, country, router or iPhone. Don't hard-code a channel, a country or a device. Keep to the channel rules of the country in use: the country can come from the firmware, from macOS or from the user's own `itlwm_cc`, never from an unauthenticated nearby device.
 - **Behave like a real Mac.** The aim is for macOS's own AirDrop and Wi-Fi software to work unchanged. Prefer doing what Apple's drivers do over patching macOS.
 - **Keep all three macOS builds building.** Tahoe, Sequoia and Sonoma share the code. If your change only applies to one, keep it from breaking the others.
 

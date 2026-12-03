@@ -20,8 +20,8 @@ Kexts used with ForbiddenItlwm:
 
 | Kext | Version |
 | --- | --- |
-| ForbiddenItlwm | 0.1.0-beta1, 0.2.0-beta1, 0.4.0-beta1's changes in development builds, 0.5.0-test1, 0.6.0-alpha.1's changes in a development build, 0.6.0-beta.1, 0.6.0-beta.2, 0.6.0-beta.3, 0.6.0-beta.4, 0.7.0-alpha.1 and 0.7.0-alpha.2, and 0.7.0-alpha.3's, 0.7.0-alpha.4's and 0.7.0-beta.1's code in development builds (Tahoe, listener on 149). The experimental AirDrop scheduler (`itlawdlsched=1`) in research builds and from 0.7.0-alpha.1. Limits: one iPhone, so `-itlawdlmultipeer` was tested with one Apple device; 0.7.0-alpha.4's second channel only with a simulated second channel; no one-antenna card; non-Apple AWDL peers are untested. The Sequoia and Sonoma builds are checked offline, not on this machine |
-| BTLEAdvFixup | 0.8.0, 0.8.2's changes in a development build, 0.9.0, 0.9.1, 0.9.2, 0.9.3, 0.9.4, 0.9.5 and 0.9.6, and 0.9.7's, 0.9.8's and 0.9.9's changes in development builds (Tahoe); `-btleadvnodupfilter` from 0.9.5. 0.9.8's code-signature fix hasn't been triggered here (it needs a long uptime) |
+| ForbiddenItlwm | 0.1.0-beta1, 0.2.0-beta1, 0.4.0-beta1's changes in development builds, 0.5.0-test1, 0.6.0-alpha.1's changes in a development build, 0.6.0-beta.1, 0.6.0-beta.2, 0.6.0-beta.3, 0.6.0-beta.4, 0.7.0-alpha.1 and 0.7.0-alpha.2, and 0.7.0-alpha.3's, 0.7.0-alpha.4's, 0.7.0-beta.1's and 0.7.0-beta.2's code in development builds (Tahoe, listener on 149). The experimental AirDrop scheduler (`itlawdlsched=1`) in research builds and from 0.7.0-alpha.1. Limits: one iPhone, so `-itlawdlmultipeer` was tested with one Apple device; 0.7.0-alpha.4's second channel only with a simulated second channel; no one-antenna card. The only non-Apple device tested is a Samsung Galaxy S25 Ultra (see below); other non-Apple AWDL peers are untested. The Sequoia and Sonoma builds are checked offline, not on this machine |
+| BTLEAdvFixup | 0.8.0, 0.8.2's changes in a development build, 0.9.0, 0.9.1, 0.9.2, 0.9.3, 0.9.4, 0.9.5 and 0.9.6, and 0.9.7's, 0.9.8's, 0.9.9's, 0.9.10's and 0.9.11's changes in development builds (Tahoe); `-btleadvnodupfilter` from 0.9.5, and `-btleadvlocalkeys -btleadvirklist` (Instant Hotspot) from 0.9.11. 0.9.8's code-signature fix hasn't been triggered here (it needs a long uptime) |
 | Lilu | 1.7.2 |
 | IntelBluetoothFirmware | 2.5.1 |
 | BlueToolFixup | 2.7.3 |
@@ -37,6 +37,12 @@ The laptop also loads kexts for its own hardware (graphics, audio, touchscreen, 
 | iOS | iOS 27.2 (24B119) |
 | Wi-Fi and Bluetooth | Built in (Wi-Fi 6, Bluetooth 5.0) |
 | AirDrop setting | Contacts Only on both devices for most tests, Everyone for 10 Minutes for some |
+
+## Other devices
+
+| | |
+| --- | --- |
+| Samsung Galaxy S25 Ultra (SM-S938B) | AirDrop both ways with 0.7.0-beta.2's code in development builds (December 2026) |
 
 ## Conditions
 
@@ -117,6 +123,9 @@ Users on Reddit and GitHub have reported:
 | Intel AX210 (desktop, PCIe adapter) | macOS Sequoia 15.8.3, with 0.6.0-beta.2: AirDrop both ways and Universal Clipboard with a Mac and with an iPad. An iPhone 17 waits while the Mac is awake, because the Mac holds block ack (issue #81, open) |
 | Intel AX201 (Comet Lake) | macOS 26.7.3 build 25G416 (beta), with 0.6.0-beta.2 and `-itlawdlanybuild`: AirDrop works both ways, iPhone → Mac 9.7 MB/s. With `itlwm_he=1`, Wi-Fi dropped as soon as an AirDrop started (issue #83, fixed in 0.6.0-beta.4, not yet confirmed by the reporter) |
 | Intel Wireless-AC 9461 (CNVi, Ice Lake) | macOS 26.7.3, with 0.6.0-beta.2: Wi-Fi works, and the AirDrop listener runs on 149 and hears an Apple device. With 0.6.0-beta.3 on a 2.4 GHz network: one stream reported correctly, but the listener sat on channel 6 and two Macs weren't listed (issue #87, open) |
+| Intel AX210 (laptop, i7-7700HQ) | macOS 26.7.1: with 0.7.0-alpha.4 and a router at 160 MHz, the listener stayed on 6 or at 20 MHz while the firmware held a wrong country. With 0.7.0-beta.1: AirDrop works both ways with the listener at 80 MHz, iPhone → Mac about 15 MB/s, Mac → iPhone about 8 MB/s (issue #122) |
+| Intel AX210 (Huawei MateBook 14, AMD) | macOS 26.7.3, with 0.7.0-beta.1: AirDrop works both ways after reordering kexts beside a NootedRed fork (the boot panic beside it is fixed in 0.7.0-beta.2); a first iPhone → Mac send sometimes needs a second try (issue #128) |
+| Intel AX201 (CNVi, Alder Lake or newer) | macOS 26.7.3, with 0.7.0-beta.1: AirDrop works both ways with an iPad and an iPhone (iPad → Mac 23.4 MB/s, listener on 44 at 80 MHz); a first iPhone → Mac send sometimes fails and works on the second try (issue #45) |
 | Intel AX101 (CNVi, `so-a0-hr-b0` firmware) | macOS 26.7.3, with 0.6.0-beta.4: the firmware restarts every few seconds with the AirDrop flags on, in both listener modes, so transfers don't finish (issue #97, open) |
 | Intel Wireless-AC 7265 | macOS 26.7.3, with 0.6.0-beta.3: Wi-Fi works; no AirDrop, since the card runs on the part of the driver without AirDrop code and its Bluetooth 4.2 has no extended advertising (issue #95) |
 
@@ -128,5 +137,6 @@ The project hasn't verified these reports. The platforms, and which features wer
 - Other macOS builds, and 26.7.2 and 26.7.3 on the project's own hackintosh
 - **macOS Sequoia on the project's own hackintosh.** The Sequoia build was verified offline from the 15.8 and 15.8.3 Kernel Debug Kits, and in the user reports so far (above) Wi-Fi works. With 0.5.1-test1 users report AirDrop working both ways on 15.8.1 (#13, #22), 15.8.2 (#7), 15.8.3 (#16) and 15.6 (#19), and with 0.6.0-alpha.1 on 15.8.1 and 15.8.2 at up to 40 MB/s (#24)
 - **macOS Sonoma (test build).** Verified offline from the 14.8.9 Kernel Debug Kit. One user booted it (#55): Wi-Fi and the listener start, but `awdl0` wasn't created; with the fix in 0.6.0-beta.3, another user reports AirDrop working (PR #77)
+- Non-Apple AWDL peers other than the S25 Ultra above, such as Windows apps with their own AWDL ([#136](https://github.com/retropineaple/ForbiddenItlwm/issues/136))
 - iPads, other iPhones, other Macs (users report iPads working, #29 and #45, and AirPlay to a Mac mini, #42; AirDrop with a Mac as the other device is reported working by three users: on the stock 0.6.0-beta.2 (#81), on a local build of 0.6.0-beta.1 (PR #74) and on a modified build (PR #44), #33)
 - Sleep and wake (one user report: four of five nights fine, #38), sleep during a transfer, and long-term stability
