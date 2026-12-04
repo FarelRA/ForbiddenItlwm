@@ -285,7 +285,21 @@ LILU=$(kext_version as.vit9696.Lilu)
 IBTUNI=$(printf '%s\n' "$KEXTS" | awk '$1 ~ /IntelBTUnified$/ { gsub(/[()]/, "", $2); print $2; exit }')
 if [ -n "$IBTUNI" ]; then
     info "IntelBTUnified $IBTUNI is loaded. It replaces IntelBluetoothFirmware, IntelBTPatcher and BlueToolFixup."
-    warn "IntelBTUnified includes IntelBTPatcher's USB hook, which BTLEAdvFixup also uses with -btleadv, and Lilu panics when two plugins hook the same function. For AirDrop, use IntelBluetoothFirmware, BlueToolFixup and BTLEAdvFixup instead."
+    # From IntelBTUnified 1.1.0, -ibtupatchoff leaves out its IntelBTPatcher hook (#139), so BTLEAdvFixup is the only
+    # plugin routing it (BTLEAdvHookRouted 1). Without the flag both route it: Lilu panics, or from BTLEAdvFixup 0.9.11
+    # BTLEAdvFixup leaves the hook to the plugin that loaded first (BTLEAdvHookRouted 2) and its own HCI fixes are off.
+    IBTU_OFF=0
+    case " $(sysctl -n kern.bootargs 2>/dev/null) " in *" -ibtupatchoff "*) IBTU_OFF=1;; esac
+    HOOKROUTED=$(ioreg -l -w0 -d 1 2>/dev/null | sed -n 's/.*"BTLEAdvHookRouted" = \([0-9]*\).*/\1/p' | head -1)
+    if [ -z "$BTLEADV" ]; then
+        :
+    elif [ "$IBTU_OFF" -eq 0 ]; then
+        warn "IntelBTUnified includes IntelBTPatcher's USB hook, which BTLEAdvFixup also uses with -btleadv, and Lilu panics when two plugins hook the same function. From IntelBTUnified 1.1.0, add -ibtupatchoff to boot-args and load IntelBTUnified before BTLEAdvFixup; with older versions, use IntelBluetoothFirmware, BlueToolFixup and BTLEAdvFixup instead."
+    elif [ -n "$HOOKROUTED" ] && [ "$HOOKROUTED" != "1" ]; then
+        warn "-ibtupatchoff is set, but BTLEAdvHookRouted is $HOOKROUTED, not 1, so BTLEAdvFixup's Bluetooth command fixes aren't running. Check that IntelBTUnified is 1.1.0 or later and loads before BTLEAdvFixup."
+    else
+        pass "-ibtupatchoff is set, so IntelBTUnified leaves the USB hook to BTLEAdvFixup."
+    fi
 else
     [ -n "$IBTFW" ] && pass "IntelBluetoothFirmware $IBTFW is loaded." || warn "IntelBluetoothFirmware isn't loaded."
     [ -n "$BTFIX" ] && pass "BlueToolFixup $BTFIX is loaded." || warn "BlueToolFixup isn't loaded (needed for third-party Bluetooth on recent macOS)."
