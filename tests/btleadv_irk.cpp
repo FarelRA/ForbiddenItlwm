@@ -84,6 +84,67 @@ int main() {
     assert(irkCompletionStatus(refused, sizeof(refused), kOpResolutionEnable) == 0x0c);
     assert(irkCompletionStatus(refused, sizeof(refused), kOpResolvingAdd) == -1);
     assert(irkCompletionStatus(tiny, sizeof(tiny), kOpReadLocalVersion) == -1);
-    puts("BTLEAdvIrk: FCE9 add/remove/clear translation, unknown sub-ops, marker rewrite: passed (host mocks only)");
+    // The answer bluetoothd gets is the controller's: a refused add (0x0c) reaches it as 0x0c, not as success.
+    {
+        IrkMarkerQueue q {};
+        const uint8_t addOk[6] = {0x0e, 4, 0x01, 0x27, 0x20, 0x00};
+        const uint8_t addRefused[6] = {0x0e, 4, 0x01, 0x27, 0x20, 0x0c};
+        const uint8_t removeOk[6] = {0x0e, 4, 0x01, 0x28, 0x20, 0x00};
+        const uint8_t clearRefused[6] = {0x0e, 4, 0x01, 0x29, 0x20, 0x0c};
+        const uint8_t enableOk[6] = {0x0e, 4, 0x01, 0x2d, 0x20, 0x00};
+        uint8_t s = 0xff;
+        // Nothing pending: a resolving-list completion this didn't ask for is ignored, no marker to take.
+        assert(noteIrkCommandCompletion(q, addRefused, 6) == -1 && !takeIrkMarker(q, s));
+        // Command answered before the sender got back from sendExtra: the reserved slot still gets it.
+        IrkMarkerSlot a = reserveIrkMarker(q, true);
+        assert(a.index >= 0 && q.count == 1);
+        assert(noteIrkCommandCompletion(q, enableOk, 6) == -1);       // 0x202d's completion isn't the add's
+        assert(noteIrkCommandCompletion(q, addRefused, 6) == 0x0c);
+        assert(takeIrkMarker(q, s) && s == 0x0c && q.refused == 1 && q.missed == 0 && q.count == 0);
+        // Two in flight, answered in order: each slot gets its own command's status.
+        a = reserveIrkMarker(q, true);
+        IrkMarkerSlot b = reserveIrkMarker(q, true);
+        assert(noteIrkCommandCompletion(q, addOk, 6) == 0 && noteIrkCommandCompletion(q, clearRefused, 6) == 0x0c);
+        assert(noteIrkCommandCompletion(q, removeOk, 6) == -1);       // no slot left waiting
+        assert(takeIrkMarker(q, s) && s == 0x00 && takeIrkMarker(q, s) && s == 0x0c && q.refused == 2);
+        // Settled by the sender (failed send, unknown sub-op): not waiting, its status kept.
+        a = reserveIrkMarker(q, true);
+        settleIrkMarker(q, a, 0x1f);
+        assert(noteIrkCommandCompletion(q, addOk, 6) == -1);
+        assert(takeIrkMarker(q, s) && s == 0x1f);
+        a = reserveIrkMarker(q, false);
+        settleIrkMarker(q, a, 0x11);
+        assert(takeIrkMarker(q, s) && s == 0x11 && q.refused == 4);
+        // Marker answered with no completion seen for its command: success, as before, and counted.
+        a = reserveIrkMarker(q, true);
+        assert(takeIrkMarker(q, s) && s == 0x00 && q.missed == 1);
+        // A marker that couldn't be sent leaves the queue; a cleared queue ignores slots from before.
+        a = reserveIrkMarker(q, true);
+        dropIrkMarker(q, a);
+        assert(q.count == 0);
+        a = reserveIrkMarker(q, true);
+        clearIrkMarkers(q);
+        b = reserveIrkMarker(q, true);
+        settleIrkMarker(q, a, 0x1f);                                    // old generation: no effect
+        dropIrkMarker(q, a);
+        assert(q.count == 1 && q.waiting[b.index] && noteIrkCommandCompletion(q, addOk, 6) == 0);
+        assert(takeIrkMarker(q, s) && s == 0x00);
+        // Full: no slot, so nothing goes to the controller.
+        for (int i = 0; i < IrkMarkerQueue::kCap; ++i)
+            assert(reserveIrkMarker(q, true).index >= 0);
+        assert(reserveIrkMarker(q, true).index == -1 && q.count == IrkMarkerQueue::kCap);
+        // Wraps around: oldest first after the head moves.
+        for (int i = 0; i < 5; ++i)
+            assert(takeIrkMarker(q, s));
+        for (int i = 0; i < 5; ++i)
+            assert(reserveIrkMarker(q, true).index >= 0);
+        for (int i = 0; i < IrkMarkerQueue::kCap - 1; ++i)
+            assert(noteIrkCommandCompletion(q, addOk, 6) == 0);
+        assert(noteIrkCommandCompletion(q, addRefused, 6) == 0x0c);
+        for (int i = 0; i < IrkMarkerQueue::kCap - 1; ++i)
+            assert(takeIrkMarker(q, s) && s == 0x00);
+        assert(takeIrkMarker(q, s) && s == 0x0c && q.count == 0);
+    }
+    puts("BTLEAdvIrk: FCE9 add/remove/clear translation, unknown sub-ops, marker rewrite, controller's answers: passed (host mocks only)");
     return 0;
 }
